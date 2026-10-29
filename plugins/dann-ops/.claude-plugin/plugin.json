@@ -1,0 +1,22 @@
+{
+  "name": "dann-ops",
+  "displayName": "DANN Operations",
+  "version": "2026.0.4",
+  "description": "Skills for running DANN in production: licence tiers and what each unlocks, deploying and upgrading the stack, realm provisioning, connecting directories and identity providers, console SSO, field-level encryption key rotation, gateway routing, worker tasks, OTLP observability, and error-code and HTTP troubleshooting.",
+  "author": {
+    "name": "DANN",
+    "url": "https://www.dann.se"
+  },
+  "homepage": "https://www.dann.se/docs/ai-agents",
+  "repository": "https://github.com/dannsoft/dann-ops-marketplace",
+  "license": "Apache-2.0",
+  "keywords": [
+    "dann",
+    "oauth2",
+    "oidc",
+    "identity",
+    "licensing",
+    "operations",
+    "sre"
+  ]
+}

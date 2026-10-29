@@ -1,0 +1,18 @@
+{
+  "name": "dannsoft",
+  "owner": {
+    "name": "DANN",
+    "url": "https://github.com/dannsoft"
+  },
+  "metadata": {
+    "description": "Operator-facing skills for running the DANN identity platform in production."
+  },
+  "plugins": [
+    {
+      "name": "dann-ops",
+      "source": "./plugins/dann-ops",
+      "description": "Operate the DANN identity platform: licence tiers, deployment, realm provisioning, sign-in sources, field-level encryption, gateway, worker tasks, observability and troubleshooting",
+      "version": "2026.0.4"
+    }
+  ]
+}
