@@ -1,84 +1,78 @@
 ---
 name: dann-external-identity
-description: 'Connect an outside identity source to a DANN realm as a connector door: implement the Identity Connector REST contract (POST /v1/declaration, /v1/authenticate, /v1/userinfo, and the /v1/ceremony/* calls for an eID), or deploy the packaged LDAP/Active Directory or BankID connector. Use when connecting DANN to a directory, HR system or eID, implementing or debugging the connector endpoints, verifying DANN''s caller JWT, or diagnosing a connector door that is unavailable, refuses good passwords, or makes UserInfo answer 401. Triggers on: "identity connector", "connector door", "/v1/authenticate", "/v1/userinfo", "/v1/declaration", "connect LDAP to DANN", "Active Directory", "dann-ldap-authentication", "BankID", "dann-bankid-authentication", "eID ceremony", "caller JWT", "401 invalid_token userinfo".'
+description: 'Connect a directory, HR system or eID to a DANN realm as a connector identity source: implement the Identity Connector contract (/v1/declaration, /v1/authenticate, /v1/userinfo, /v1/ceremony/*) or deploy the LDAP/Active Directory or BankID connector. Use for "identity connector", "connect LDAP to DANN", "BankID", "401 invalid_token userinfo".'
 ---
 
-# DANN external identity: connector doors
+# DANN external identity: connector identity sources
 
-Applies to DANN `2026.0.x`. A realm signs people in only through its **doors**. A **connector door** is a base URL
-DANN calls over a small REST contract, the Identity Connector contract, in front of a source you own: a directory, an
-HR system, a custom user store, or an eID that does not speak OpenID Connect. You either implement the contract or
-deploy a connector DANN ships (`dann-ldap-authentication` for LDAP and Active Directory, `dann-bankid-authentication`
-for Swedish BankID). An eID or identity provider that **does** speak OpenID Connect (Entra ID, Google, Freja, BankID
-Norge, MitID) is an upstream OpenID Provider door instead, configured in the console with no connector (the
-`dann-realm-provisioning` skill). Confirm the access service's version first, and stop if it is outside `2026.0.x`:
+Applies to DANN `2027.0.x`. A **connector identity source** is a base URL DANN calls over the Identity Connector
+contract, in front of a source you own: a directory, an HR system, a custom user store, or an eID that does not speak
+OpenID Connect. Implement the contract, or deploy `dann-ldap-authentication` (LDAP, Active Directory) or
+`dann-bankid-authentication` (Swedish BankID). A provider that **does** speak OpenID Connect (Entra ID, Google, Freja,
+BankID Norge, MitID) is an upstream OpenID Provider identity source, configured with no connector
+(`dann-realm-provisioning` skill). Confirm the access service's version, and stop if it is outside `2027.0.x`:
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://access:8080/actuator/info   # build.version
 ```
 
+**reference.md**: registering the identity source, caller-JWT verification, timeouts and the circuit breaker, every
+endpoint's JSON and status table (declaration, authenticate, userinfo, roles, attached use, the ceremony), and the
+packaged connectors' full `DANN_LDAP_*` / `DANN_BANKID_*` settings, refusals and image details.
+
 ## Licence
 
 | What | Needs |
 | :--- | :--- |
-| A connector checking a username and password (`/v1/authenticate`), and answering claims (`/v1/userinfo`) | Basic (the Identity Connector). `dann-ldap-authentication` refuses to start without it |
-| A connector running a ceremony (`/v1/ceremony/*`, e.g. BankID) | The eID add-on (on Basic or Business), or Business Advanced. `dann-bankid-authentication` refuses to start without it |
-| UserInfo and id_tokens for the people who sign in | Basic (OpenID) |
-| An eID that speaks OpenID Connect | Basic, as an upstream door: not the eID add-on |
+| `/v1/authenticate` and `/v1/userinfo` (the Identity Connector); `dann-ldap-authentication` | Basic |
+| A ceremony (`/v1/ceremony/*`); `dann-bankid-authentication` | eID add-on (on Basic or Business), or Business Advanced |
+| An eID that speaks OpenID Connect | Basic, as an upstream identity source |
+| A connector attached to an upstream identity source | Business Advanced |
 
-Check with `GET /actuator/license` (the `dann-licensing` skill): `basicAuthIdP` is the Identity Connector, `eidProvider`
-the eID add-on. The console saves a connector door under any licence; `dann-access` refuses to use it without the
-licence, so an unlicensed door looks like a sign-in that never works. If the licence lacks it, say so first and name
-the smallest tier or add-on; prices are at <https://www.dann.se/pricing>.
+Check `GET /actuator/license`: `basicAuthIdP` is the Identity Connector, `eidProvider` the eID add-on. The console saves
+a connector identity source under any licence; dann-access refuses to use it, so an unlicensed one looks like a sign-in
+that never works. The packaged connectors refuse to start without their licence. If it is missing, say so first and
+name the smallest tier or add-on (<https://www.dann.se/pricing>; never quote a price).
 
-## Read this first: the traps
+## Traps
 
-1. **Register the base URL only; DANN appends `/v1/…`.** The door's `base_url` is also the `aud` of every caller JWT
-   DANN sends, so the connector must expect exactly that string.
-2. **`/v1/declaration` is required.** DANN asks it once per sign-in attempt, caches nothing, and shows the door as
-   unavailable when it fails. A connector that implements only `/v1/authenticate` never works.
-3. **A wrong password is `400`, never `401`.** On `/v1/authenticate`, `400` is "credentials refused" (answer unknown
-   user and wrong password alike). `401` means *you* refused *DANN's caller JWT*, and DANN treats it, like `503`, a
-   timeout or any other status, as **connector unavailable**: the person sees an outage, not "wrong password".
-4. **There is no shared secret: trust is the realm's signing key.** Each call carries a five-minute
-   `Authorization: Bearer` JWT signed with the realm's current key (`kid` in the header), `iss` and `sub` the realm's
-   issuer, `aud` the registered base URL. Verify it against the realm's JWKS
-   (`https://<access>/realms/<realm>/.well-known/jwks.json`). DANN's own connectors do not support EdDSA:
-   a realm signing with EdDSA cannot call them.
-5. **Your `subject` is the person's anchor, not their token `sub`.** DANN anchors the person to the door plus the
-   `subject` you return, generates its own subject for tokens, and never shows yours. Return something the source
-   never changes for that account (an `entryUUID`, `objectGUID`, a database key); a different value is a **new
-   person**. Never a login name, an e-mail address or a national identity number.
-6. **A `404` from `/v1/userinfo` means "this person is gone".** DANN answers the relying party `401 invalid_token`,
-   with no fallback. Return `404` only when the subject truly no longer exists; a lookup glitch must be `503`.
+1. **Register the base URL only; DANN appends `/v1/…`.** The `base_url` is also the `aud` of every caller JWT, so the
+   connector must expect exactly that string.
+2. **`/v1/declaration` is required.** Asked once per sign-in attempt, never cached; if it fails the identity source
+   shows unavailable. A connector with only `/v1/authenticate` never works.
+3. **A wrong password is `400`, never `401`.** Answer unknown user and wrong password alike with `400`. `401` means you
+   refused DANN's caller JWT; DANN treats it, like `503`, a timeout or any other status, as **connector unavailable**.
+4. **No shared secret: trust is the realm's signing key.** Each call carries a five-minute Bearer JWT signed with the
+   realm's current key (`kid` in the header), `iss` and `sub` the realm's issuer, `aud` the base URL. Verify against
+   the realm's JWKS (`https://<access>/realms/<realm>/.well-known/jwks.json`). Accept RS, PS, ES and EdDSA.
+5. **Your `subject` is the person's permanent anchor.** Return a value the source never changes (`entryUUID`,
+   `objectGUID`, a database key); a different value is a **new person**. Never a login name, e-mail address or national
+   identity number. DANN generates its own token `sub`.
+6. **`404` from `/v1/userinfo` means "this person is gone".** The relying party gets `401 invalid_token`, no fallback.
+   A lookup glitch must be `503`.
 
 ## The contract in short
 
-Full JSON and statuses are in [reference.md](./reference.md).
-
 - `POST /v1/declaration` `{ realm_id }` → `{ capabilities: ["SYNCHRONOUS_CHECK"|"CEREMONY"], launch_schemes, lapses_ms? }`.
-- `POST /v1/authenticate` `{ realm_id, username, password }` → `{ subject, username?, domain?, roles?, amr?,
-  national_identity_number? }`; `400` refused; `503` unavailable.
-- `POST /v1/userinfo` `{ realm_id, subject }` → OIDC claims, only `sub` required; `404` gone.
-- `POST /v1/ceremony/start` · `/poll` · `/cancel`: the start-and-poll ceremony for an eID, the person's browser staying
-  on DANN's page throughout.
+- `POST /v1/authenticate` `{ realm_id, username, password }` → `{ subject, username?, domain?, amr?,
+  national_identity_number?, label? }`; `400` refused; `503` unavailable.
+- `POST /v1/userinfo` `{ realm_id, subject }` → OIDC claims (only `sub` required) and group names as `roles`; `404`
+  gone. Never asked of a ceremony-only connector.
+- `POST /v1/roles` `{ realm_id }` → `{ roles }`: optional picker list for the console; `404` when not offered.
+- `POST /v1/ceremony/start` · `/poll` · `/cancel`: start-and-poll eID ceremony; the browser stays on DANN's page.
+
+**Attached to an upstream identity source** (Business Advanced): the connector is asked only at `/v1/userinfo`, at
+every sign-in through that identity source, with the provider's `sub` as `subject`; it finds the person by a directory
+attribute holding that value (`DANN_LDAP_MATCH_ATTRIBUTE`). `404` fails the sign-in with `access_denied`; an outage
+with `temporarily_unavailable`.
 
 ## Default action
 
-For "the door shows unavailable": check the licence, then that `dann-access` reaches the base URL, that
-`/v1/declaration` answers `200`, and that the connector accepts DANN's caller JWT (its `aud`, the realm's issuer and
-JWKS URL). For "good passwords are refused" or "bad passwords look like outages": check `/v1/authenticate` answers
-`400` for a refused credential and `503` only for a real failure, and that `401` never means a wrong password. For
-"UserInfo answers `401 invalid_token`": check whether `/v1/userinfo` answered `404` for a person who exists. For
-"everyone became a new person": the `subject` changed (trap 5). These are diagnostics; changing the connector or the
-door is the operator's change, so confirm first.
+- "Identity source shows unavailable": check the licence, that dann-access reaches the base URL, that
+  `/v1/declaration` answers `200`, and that the connector accepts the caller JWT (`aud`, realm issuer, JWKS URL).
+- "Good passwords refused" or "bad passwords look like outages": `/v1/authenticate` must answer `400` for a refused
+  credential, `503` only for a real failure, and never `401` for a wrong password.
+- "UserInfo answers `401 invalid_token`": `/v1/userinfo` answered `404` for a person who exists.
+- "Everyone became a new person": the `subject` changed (trap 5).
 
-## Invariants (these survive releases)
-
-- A connector door is a base URL; DANN appends `/v1/declaration`, `/v1/authenticate`, `/v1/userinfo` and
-  `/v1/ceremony/*`.
-- Trust is the realm's signing key, verified through its JWKS; never a shared secret.
-- `/v1/authenticate`: `400` is a refused credential; anything else that is not `200` is the connector unavailable.
-- `/v1/userinfo` `404` means the person is gone and the relying party gets `401 invalid_token`.
-- The returned `subject` is the person's permanent anchor at that door; changing it makes a new person.
-- The synchronous check needs Basic; a ceremony needs the eID add-on or Business Advanced.
+Changing the connector or identity source is the operator's change; confirm first.

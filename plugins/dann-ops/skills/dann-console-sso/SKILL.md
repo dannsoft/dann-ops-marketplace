@@ -1,112 +1,89 @@
 ---
 name: dann-console-sso
-description: 'Delegate DANN console admin login to an external OIDC provider (Entra / Google / Okta / Keycloak / another DANN). Use when enabling admin SSO, mapping IdP claims to console admin permissions, registering the redirect URI, or debugging an SSO login that authenticates but grants no access. Triggers on: "console admin SSO", "admin OIDC login", "DANN_SECURITY_OAUTH2_ENABLED", "sign in with SSO", "map OIDC roles to admin", "oidc-role-mappings", "console redirect URI", "admin login with Okta/Entra/Keycloak".'
+description: 'Delegate DANN console admin sign-in to an external OIDC provider (Entra ID, Google, Okta, Keycloak, another DANN): enable it, register the redirect URI, map provider claims to admin permissions, and debug an SSO sign-in that grants no access. Use for "console admin SSO", "DANN_SECURITY_OAUTH2_ENABLED", "oidc-role-mappings".'
 ---
 
 # DANN console admin SSO
 
-Applies to DANN `2026.0.x`. The console can delegate **admin** login to any spec-compliant OIDC provider: the console
-acts as a relying party, discovers the provider from its `issuer-uri`, and there is no provider-specific code — provider
-differences are absorbed by three claim-name settings. This is **admin** login only; it is unrelated to how realms'
-end users authenticate. Confirm the console version first:
+Applies to DANN `2027.0.x`. The console can delegate **admin** sign-in to any OIDC provider, discovered from
+`DANN_SECURITY_OAUTH2_ISSUER_URI`; provider differences are three claim-name settings. This is admin sign-in only,
+unrelated to how a realm's people sign in. Confirm the console version, and stop if it is outside `2027.0.x`:
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://console:8080/actuator/info   # build.version
 ```
 
-Stop if the version is outside `2026.0.x`.
+**reference.md**: every `DANN_SECURITY_OAUTH2_*` variable with its default, the console's redirect routes, the mapping
+rules in full with examples, the per-provider claim table (Keycloak, Okta, Entra ID, Google, another DANN), and break
+glass.
 
 ## Licence
 
-Console admin SSO is **not licence-gated on any tier, Free included**: no licence flag turns it on or off, and nothing
-in `GET /actuator/license` bears on it. Two things nearby are licensed:
+Console admin SSO is not licence-gated on any tier; do not suggest a tier to make it work. Nearby:
 
-- **Another DANN as the provider** needs Basic on *that* DANN (OpenID and the authorization code flow), because the
-  console signs in to it like any relying party. A provider realm on the Free tier cannot serve as the console's IdP.
-- **The audit trail of admin sign-ins** (SSO admitted or refused) is written only with the Audit add-on or Business
-  Advanced. Without it, sign-in still works and nothing is written.
+- **Another DANN as the provider** needs Basic on that DANN.
+- **The audit trail of admin sign-ins** is written only with the Audit add-on or Business Advanced; sign-in works
+  without it.
 
-Do not suggest a tier to make SSO work; nothing to buy unlocks it.
+## Traps
 
-## Read this first — the traps
-
-1. **SSO is off by default and never licence-gated, so it cannot lock admins out.** Local username/password sign-in
-   **always** stays on the sign-in page beside the SSO button, and nothing disables it. A broken IdP, an expired client
-   secret or a licence lapse never locks you out: sign in locally and fix the configuration. **Keep a local admin.**
-   When no admin can sign in at all, the way back is break glass (`DANN_CONSOLE_BREAK_GLASS_KEY`), not SSO.
-2. **The properties are `dann.security.oauth2.*`, not `spring.security.oauth2.client.*`.** DANN has no Spring OAuth2
-   client on the classpath; the standard Spring OAuth2 client properties do nothing. Configure only the
-   `DANN_SECURITY_OAUTH2_*` variables (full list in [reference.md](./reference.md)).
-3. **Authenticating is not the same as being admitted.** A sign-in is admitted only if a claim value matches a
-   mapping, authored at deployment under `dann.security.oauth2.mappings[]` or through `/api/admin/oidc-role-mappings`.
-   With no matching mapping the person is **not admitted at all**, and a disabled admin is refused whatever the claim
-   says. A mapping names a **permission** (a realm and its operations, or no realm for DANN as a whole); a mapping that
-   names no operations admits without granting anything, which is the usual "SSO works but I see nothing" report.
-   ⚠️ **Permissions are seeded once, when DANN first records the admin, not re-synced per sign-in**, so a grant made in
-   the console afterwards survives, and a mapping changed later does not reach admins already recorded. Losing the
-   claim still ends access at the next sign-in, through admission.
-4. **Register the exact callback URL at the IdP.** With the default `registration-id=oidc`, the redirect URI is
-   `{console}/login/oauth2/code/oidc` (using the console's public URL). A wrong or missing redirect URI fails the
-   callback.
-5. **Enabling SSO without `client-id` + `issuer-uri` fails startup validation.** Both are required when
-   `enabled=true`; discovery reads `{issuer-uri}/.well-known/openid-configuration`, so that must be reachable from the
-   console.
+1. **SSO cannot lock admins out.** Local username/password sign-in always stays beside the SSO button. A broken
+   provider or expired secret: sign in locally and fix it. **Keep a local admin.** When no admin can sign in, use break
+   glass (`DANN_CONSOLE_BREAK_GLASS_KEY`), not SSO.
+2. **Only `DANN_SECURITY_OAUTH2_*` variables are read.**
+3. **Authenticating is not being admitted.** A sign-in is admitted only if a claim value matches a mapping
+   (`DANN_SECURITY_OAUTH2_MAPPINGS_<n>_*` or `/api/admin/oidc-role-mappings`); a disabled admin is refused regardless.
+   A mapping names a permission (a realm and its operations, or no realm for the whole instance). A mapping with no
+   operations admits without granting anything: the usual "SSO works but I see nothing".
+4. **Permissions are seeded once, when DANN first records the admin.** A grant made in the console later survives; a
+   mapping changed later does not reach admins already recorded. Losing the claim still ends access at the next
+   sign-in.
+5. **Register the exact callback** `{console public URL}/login/oauth2/code/oidc` (the last segment is
+   `DANN_SECURITY_OAUTH2_REGISTRATION_ID`, default `oidc`).
+6. **`DANN_SECURITY_OAUTH2_CLIENT_ID` and `DANN_SECURITY_OAUTH2_ISSUER_URI` are required when enabled**, or the
+   console fails at start-up; `{issuer}/.well-known/openid-configuration` must be reachable from the console.
 
 ## Enabling SSO
 
 ```bash
 DANN_SECURITY_OAUTH2_ENABLED=true
-DANN_SECURITY_OAUTH2_CLIENTID=<rp-client-id>
-DANN_SECURITY_OAUTH2_CLIENTSECRET=<rp-client-secret>
-DANN_SECURITY_OAUTH2_ISSUERURI=https://idp.example.com          # discovery endpoint derived from this
-DANN_SECURITY_OAUTH2_ROLESCLAIM=roles                           # your provider's group/role claim
-# optional: DANN_SECURITY_OAUTH2_BUTTONLABEL="Sign in with Okta", …USERNAMECLAIM, …EMAILCLAIM
+DANN_SECURITY_OAUTH2_CLIENT_ID=<rp-client-id>
+DANN_SECURITY_OAUTH2_CLIENT_SECRET=<rp-client-secret>
+DANN_SECURITY_OAUTH2_ISSUER_URI=https://idp.example.com
+DANN_SECURITY_OAUTH2_ROLES_CLAIM=roles                          # your provider's group/role claim
+# optional: DANN_SECURITY_OAUTH2_BUTTON_LABEL="Sign in with Okta", …_USERNAME_CLAIM, …_EMAIL_CLAIM
 ```
 
-`enabled` is read at startup by a live bean, so the same image switches SSO on by its environment, with no rebuild.
 Register the console at the provider as a confidential web application (authorization code; DANN always sends PKCE)
-with the redirect URI `{console}/login/oauth2/code/oidc`. Each property also binds with underscores for its dashes
-(`DANN_SECURITY_OAUTH2_CLIENT_ID`).
+with the redirect URI above. Settings are read at start-up: change them and restart.
 
 ## Granting admin access
 
-1. Point `roles-claim` at the claim your provider emits for group/role membership (`roles`, `groups`, …), or name the
-   claim per mapping with `claim-name`.
-2. Author the mappings. **At deployment**, the only route that works before any admin exists (as environment
-   variables: `DANN_SECURITY_OAUTH2_MAPPINGS_0_CLAIMVALUE=dann-admins`,
-   `DANN_SECURITY_OAUTH2_MAPPINGS_0_OPERATIONS_0=create-realm`, …):
+1. Point `DANN_SECURITY_OAUTH2_ROLES_CLAIM` at the provider's group/role claim (`roles`, `groups`, …), or name the
+   claim per mapping with `_CLAIM_NAME`.
+2. Author mappings. **At deployment** (the only route before any admin exists):
 
-   ```yaml
-   dann.security.oauth2.mappings:
-     - claim-value: dann-admins
-       operations: [create-realm, view-admin, grant-permission]
+   ```bash
+   DANN_SECURITY_OAUTH2_MAPPINGS_0_CLAIM_VALUE=dann-admins
+   DANN_SECURITY_OAUTH2_MAPPINGS_0_OPERATIONS=create-realm,view-admin,grant-permission
    ```
 
-   **Or through the API** once an admin can sign in: `POST /api/admin/oidc-role-mappings` with the admin session (the
-   `dann-realm-provisioning` skill), JSON `{ claim_name, claim_value, realm_id, operations }`. It needs
-   `configure-admin-source-mapping`, and also `grant-permission` when the mapping names operations.
-3. If your provider emits no group claim (e.g. Google by default), map on a claim it does emit (`email`, `hd`) or
-   provision the admin locally and use SSO only for authentication.
-4. For a console with **no local admin at all**, a deployment mapping must admit someone holding `grant-permission`,
-   or nobody can manage admins. `dann.security.setup.completed=true` closes first-run setup from the start.
-
-Adapting to a provider is only ever `issuer-uri` + credentials + the three claim names (`roles-claim`,
-`username-claim`, `email-claim`) — see the provider table in [reference.md](./reference.md).
+   **Or through the API** with the admin session (`dann-realm-provisioning` skill): `POST /api/admin/oidc-role-mappings`
+   `{ claim_name, claim_value, realm_id, operations }`. Needs `configure-admin-source-mapping`, plus
+   `grant-permission` when it names operations. An unknown operation is dropped and logged, never refused;
+   `GET /api/admin/operations` lists the names.
+3. A provider with no group claim (Google by default): map on a claim it emits (`email`, `hd`), or provision the admin
+   locally and use SSO for authentication only.
+4. A console with **no local admin**: a deployment mapping must admit someone holding `grant-permission`.
+   `DANN_SECURITY_SETUP_COMPLETED=true` closes first-run setup from the start.
 
 ## Default action
 
-For "SSO login succeeds but I have no access": check that a mapping exists for the value in the user's claim — in
-`dann.security.oauth2.mappings[]` **or** `/api/admin/oidc-role-mappings` — that it names the operations you expect, and
-that the claim named by `roles-claim` (or the mapping's own `claim-name`) is one your provider actually emits. For "the callback fails":
-verify the redirect URI registered at the IdP is exactly `{console}/login/oauth2/code/{registration-id}` with the
-console's public URL. For "SSO won't turn on": both `client-id` and `issuer-uri` must be set and discovery must be
-reachable. Changing these env vars requires a **restart** to re-read. Never disable local login to "force" SSO — it is
-your break-glass.
+- "SSO succeeds but I have no access": find a mapping for the value in the person's claim, in the variables or
+  `/api/admin/oidc-role-mappings`; check it names the expected operations and that the claim it reads is one the
+  provider emits.
+- "The callback fails": the registered redirect URI must be exactly `{console}/login/oauth2/code/{registration-id}`
+  with the console's public URL.
+- "SSO won't turn on": client id and issuer set, discovery reachable.
 
-## Invariants (these survive releases)
-
-- SSO is **off by default** and **never licence-gated**; local username/password sign-in is **always** available.
-- Config lives under **`dann.security.oauth2.*`**, never the Spring OAuth2 client properties.
-- Authentication ≠ authorization: admission and what an admin may do come from a **claim → permission mapping**
-  (configuration or `/api/admin/oidc-role-mappings`), never from logging in.
-- The redirect URI is **`{console}/login/oauth2/code/{registration-id}`** (default `oidc`).
+Never disable local sign-in to force SSO.

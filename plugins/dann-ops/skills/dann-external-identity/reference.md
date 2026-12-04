@@ -1,23 +1,20 @@
-# DANN Identity Connector: contract reference (`2026.0.x`)
+# DANN Identity Connector: contract reference (`2027.0.x`)
 
-The contract a connector implements, called by `dann-access`. Every call is a `POST` under the door's registered
-base URL; DANN appends the path. Bodies are JSON, field names snake_case. See `SKILL.md` for the traps and the
-licence.
+Every call is a `POST` from dann-access under the registered base URL; DANN appends the path. Bodies are JSON,
+snake_case.
 
-## Registering the door
+## Registering the identity source
 
-In the realm, add a door of kind `INTEGRATION_SERVICE` whose `base_url` is the connector's base URL (absolute, no
-`/v1`), give it a `label` and an icon, and offer it on the sign-in page. Through the console admin API:
+In the realm, add an identity source of kind `INTEGRATION_SERVICE` whose `base_url` is the connector's base URL (absolute, no
+`/v1`), give it a `label` and an icon, and save it enabled: an enabled identity source has its button on the sign-in page. Through the console admin API:
 
 ```bash
 session -X POST "$CONSOLE/api/authentication/realms/acme/identity-sources" -H 'Content-Type: application/json' \
   -d '{"identity":"corp-ldap","label":"Company account","kind":"INTEGRATION_SERVICE",
-       "base_url":"https://ldap-connector.internal.example.com"}'
-session -X PUT "$CONSOLE/api/authentication/realms/acme/identity-sources/offered?identity=corp-ldap" \
-  -H 'Content-Type: application/json' -d '{"offered":true}'
+       "base_url":"https://ldap-connector.internal.example.com","enabled":true}'
 ```
 
-`identity` is fixed forever: it is half of every person's anchor at that door. Deleting the door removes every person
+`identity` is fixed forever: it is half of every person's anchor at that identity source. Deleting the identity source removes every person
 anchored to it. The `session` helper and the admin sign-in are in the `dann-realm-provisioning` skill.
 
 ## Caller authentication (DANN → your connector)
@@ -25,7 +22,7 @@ anchored to it. The `session` helper and the admin sign-in are in the `dann-real
 Every call carries `Authorization: Bearer <jwt>`:
 
 - Signed with the realm's current signing key, `kid` in the header, in the realm's algorithm.
-- `iss` and `sub`: the realm's issuer. `aud`: the door's `base_url`, exactly as registered. `iat`, and `exp` five
+- `iss` and `sub`: the realm's issuer. `aud`: the identity source's `base_url`, exactly as registered. `iat`, and `exp` five
   minutes later.
 - The body's `realm_id` names the realm the token was signed for.
 
@@ -36,16 +33,20 @@ and the body's `realm_id` is that realm. Refuse anything else `401` with a `WWW-
 the keys and refetch on an unknown `kid`, rate-limited, so a key rotation does not break sign-in.
 
 DANN also sends `X-Request-ID` when it has one (log it for correlation), and on `/v1/ceremony/start` only, the
-person's address as one `X-Forwarded-For` value (BankID's `endUserIp`). That address is the one `dann-access`'s audit
-trail records: behind a proxy, `dann-access` must be told to read forwarded headers
-(`SERVER_FORWARD_HEADERS_STRATEGY=native` where the platform does not set it), and the proxy must overwrite them.
+person's address as one `X-Forwarded-For` value (BankID's `endUserIp`): the address the proxy in front of `dann-access`
+names in `Forwarded` or `X-Forwarded-For`, else the hop that connected. The proxy must overwrite those headers, never
+append, and be the only way to `dann-access`.
 
-DANN connects within 5 s and waits `dann.external-idp.response-timeout` on `dann-access` (default `30s`) for an
-answer; either exceeded is "connector unavailable".
+DANN connects within `DANN_EXTERNAL_IDP_CONNECT_TIMEOUT` (default `5s`) and waits `DANN_EXTERNAL_IDP_RESPONSE_TIMEOUT`
+on `dann-access` (default `10s`) for an answer, and follows no redirect; either exceeded, or a redirect, is
+"connector unavailable". Five such failures in a
+row (refused, timed out, or a `5xx`) open the connector's circuit breaker for that realm for 30 s
+(`DANN_UPSTREAM_CIRCUIT_BREAKER_FAILURES`, `_OPEN_FOR`): no call is made until one is let through, and the line
+`DANN-84016` (`UPSTREAM_BREAKER_OPEN`) is logged once. A `4xx` or an unreadable answer does not count.
 
 ## `POST /v1/declaration` (required)
 
-What the connector currently offers, asked once per sign-in attempt and never cached. If it fails, the door is shown
+What the connector currently offers, asked once per sign-in attempt and never cached. If it fails, the identity source is shown
 unavailable.
 
 ```json
@@ -75,17 +76,20 @@ DANN's own page takes the username and password; your connector checks them.
   "subject": "3503f74e-699c-4a96-860d-3c1be311ede8",
   "username": "jdoe",
   "domain": "example.com",
-  "roles": ["staff"],
   "amr": ["pwd"],
-  "national_identity_number": { "kind": "SWEDISH_PERSONAL_IDENTITY_NUMBER", "number": "199001012385" }
+  "national_identity_number": { "kind": "SWEDISH_PERSONAL_IDENTITY_NUMBER", "number": "199001012385" },
+  "label": "jdoe@example.com"
 }
 ```
 
 - `subject` (**required**): the person's source key, stable for the account's life. DANN anchors the person to the
-  door plus this value and never shows it; a different value is a new person.
-- `username` (shown in the audit trail), `domain`, `roles`: optional.
+  identity source plus this value and never shows it; a different value is a new person.
+- `username` (shown in the audit trail), `domain`: optional. Group names are not answered here but at
+  `/v1/userinfo`; a `roles` field here is ignored.
+- `label`: optional, what DANN's account picker shows the person by (e.g. their e-mail address). Without it the
+  person is not listed there, nor is anyone who brought a national identity number.
 - `amr`: the RFC 8176 methods used. DANN keeps only values it knows; omit it for DANN's default for a password check.
-  The realm's acr policy derives `acr` from it (an upstream door's `acr_mapping` does not apply to a connector).
+  The realm's acr policy derives `acr` from it (an upstream identity source's `acr_mapping` does not apply to a connector).
 - `national_identity_number`: optional; `kind` one of `SWEDISH_PERSONAL_IDENTITY_NUMBER`,
   `SWEDISH_COORDINATION_NUMBER`, `NORWEGIAN`, `FINNISH`, `DANISH`. Kept only if the format matches and some system in
   the realm is granted that kind; never an error. A connector sends no other claims here.
@@ -99,7 +103,9 @@ DANN's own page takes the username and password; your connector checks them.
 
 ## `POST /v1/userinfo`
 
-Called when the realm's UserInfo endpoint serves a person anchored to this door (Basic, OpenID).
+Called when the realm's UserInfo endpoint serves a person anchored to this identity source (Basic, OpenID), and
+when DANN Rules asks about a person's group names. A person whose record a ceremony wrote is answered from that
+record, so a connector offering only the ceremony is never asked and need not serve this path.
 
 ```json
 { "realm_id": "acme", "subject": "3503f74e-699c-4a96-860d-3c1be311ede8" }
@@ -113,14 +119,35 @@ required; DANN answers the relying party with its own subject in `sub` and filte
   "family_name": "Doe", "preferred_username": "jdoe", "email": "jane@example.com", "updated_at": 1718000000 }
 ```
 
-Return everything you hold. Omit `email_verified` and `phone_number_verified` unless you verified them; `updated_at` is
-epoch **seconds**.
+Return everything you hold, and the person's group names as `roles` (opaque strings; omit or `[]` for none). The
+names reach only DANN Rules, never a token or UserInfo. Omit `email_verified` and `phone_number_verified` unless you
+verified them; `updated_at` is epoch **seconds**.
 
 | Status | Meaning to DANN |
 | :--- | :--- |
 | `200` | Claims |
 | `404` | **The person no longer exists.** The relying party gets `401 invalid_token`; no fallback |
-| `401`, `503`, any other status, timeout | The connector failed; the relying party's UserInfo call fails |
+| `401`, `503`, any other status, timeout | The connector failed; the relying party gets `503` |
+
+## `POST /v1/roles` (optional)
+
+`{ "realm_id": "acme" }` → `{ "roles": ["editors", "billing-admin"] }`: the group names your directory can list, the
+same names `roles` carries at `/v1/userinfo`. The console offers them as a picker; a connector that does not offer it
+answers `404`, and a name is then typed and shown as not found until seen.
+
+## Attached to an upstream identity source
+
+A connector attached to an upstream identity source (Business Advanced) is asked only at `/v1/userinfo`, at
+every sign-in through that identity source, and may offer `/v1/roles`. Its `subject` is the identity source's key for the person,
+the provider's `sub`; find the person by the directory attribute holding that value, which is your connector's own
+configuration. DANN takes from your answer each detail the operator named you the answerer of; a detail you omit is
+stored as absent.
+
+| Status | Meaning to DANN |
+| :--- | :--- |
+| `200` | Details, and the group names for DANN Rules |
+| `404` | You do not know the person: the sign-in fails and the application is told `access_denied` |
+| `401`, `503`, any other `5xx`, timeout | The sign-in fails and the application is told `temporarily_unavailable` |
 
 ## The ceremony: `POST /v1/ceremony/start` · `/poll` · `/cancel`
 
@@ -145,19 +172,29 @@ translatable per realm. DANN polls no faster than once a second whatever `poll_i
 ## The packaged connectors
 
 Both run on port 8080, answer a caller they refuse `401` (on their own audit trail), and do not
-start without their caller settings: an audience (the door's `base_url`) and at least one realm, each with its id,
+start without their caller settings: an audience (the identity source's `base_url`) and at least one realm, each with its id,
 issuer and JWKS URL. Use the same release as every other DANN service, and the same licence.
 
 | Setting | `dann-ldap-authentication` | `dann-bankid-authentication` |
 | :--- | :--- | :--- |
 | Licence to start | Basic (Identity Connector) | eID add-on or Business Advanced |
 | Audience | `DANN_LDAP_CALLERS_AUDIENCE` | `DANN_BANKID_CALLERS_AUDIENCE` |
-| Trusted realms | `DANN_LDAP_CALLERS_REALMS_0_REALMID`, `…_ISSUER`, `…_JWKSURI` (`_1_`, … for more) | `DANN_BANKID_CALLERS_REALMS_0_REALMID`, `…_ISSUER`, `…_JWKSURI` |
-| Source | `SPRING_LDAP_URLS`, `SPRING_LDAP_BASE`, `SPRING_LDAP_USERNAME`, `SPRING_LDAP_PASSWORD`; `DANN_LDAP_USER_SEARCH_BASE` and `DANN_LDAP_USER_SEARCH_FILTER` (e.g. `(sAMAccountName={0})`), both required in practice; or `DANN_LDAP_ACTIVE_DIRECTORY=true` with `DANN_LDAP_ACTIVE_DIRECTORY_DOMAIN` | `DANN_BANKID_API_URL` (`https://appapi2.test.bankid.com/rp/v6.0` or `https://appapi2.bankid.com/rp/v6.0`), `DANN_BANKID_CLIENT_CERTIFICATE` (PKCS#12 path) and `…_PASSWORD`, `DANN_BANKID_CA_CERTIFICATE` (PEM path) |
+| Trusted realms | `DANN_LDAP_CALLERS_REALMS_0_REALM_ID`, `…_ISSUER`, `…_JWKS_URI` (`_1_`, … for more) | `DANN_BANKID_CALLERS_REALMS_0_REALM_ID`, `…_ISSUER`, `…_JWKS_URI` |
+| Source | `DANN_LDAP_URLS` (`ldap://` or `ldaps://`, comma-separated, tried in order; required), `DANN_LDAP_BASE`, `DANN_LDAP_USERNAME`, `DANN_LDAP_PASSWORD` (unset username: anonymous bind); `DANN_LDAP_USER_SEARCH_BASE` and `DANN_LDAP_USER_SEARCH_FILTER` (e.g. `(sAMAccountName={0})`), both required in practice; optionally `DANN_LDAP_GROUP_SEARCH_BASE` and `DANN_LDAP_GROUP_SEARCH_FILTER`; or `DANN_LDAP_ACTIVE_DIRECTORY=true` with `DANN_LDAP_ACTIVE_DIRECTORY_DOMAIN`, bound to `DANN_LDAP_URLS` | `DANN_BANKID_API_URL` (`https://appapi2.test.bankid.com/rp/v6.0` or `https://appapi2.bankid.com/rp/v6.0`); the relying-party certificate as PEM: `DANN_BANKID_TLS_CERTIFICATE` (the chain) and `DANN_BANKID_TLS_PRIVATE_KEY` (unencrypted, protected by the Secret it is mounted from); `DANN_BANKID_TLS_CA_CERTIFICATES` (PEM, the CA BankID's server certificate is issued by). All three are required |
+| TLS and timeouts | `DANN_LDAP_TLS_STARTTLS=true` starts TLS on an `ldap://` URL; `DANN_LDAP_TLS_CA_CERTIFICATES` (PEM) is what the directory's certificate must chain to, else `DANN_OUTBOUND_TLS_CA_CERTIFICATES`, else the image's CA bundle. `DANN_LDAP_CONNECT_TIMEOUT` (default `5s`), `DANN_LDAP_OPERATION_TIMEOUT` (default `10s`) | BankID is trusted by `DANN_BANKID_TLS_CA_CERTIFICATES` alone, never the image's CA bundle. Calls to BankID connect within 5 s and are answered within 10 s |
 | Anchor | `DANN_LDAP_SOURCE_KEY_ATTRIBUTE`; default `entryUUID`, or `objectGUID` in Active Directory mode. Every person's entry must carry it | `DANN_BANKID_ANCHOR_KEY` (at least 32 random bytes, base64). 🔴 Never change it: every person becomes new |
-| Other | Claims and groups are read from Active Directory attributes (`displayName`, `givenName`, `sn`, `mail`, …; nested `member` groups) | `DANN_BANKID_SEALING_KEY` (32 random bytes, base64; rotating fails ceremonies in flight), `DANN_BANKID_DISPLAY_WINDOW` (default `3m`). A completed identification reports `amr` `mfa` |
-| Refusals | Wrong username or password `400`; directory unreachable `503` + `Retry-After: 30` (`DANN-64007`); a realm's JWKS unreachable `DANN-64006` | BankID not answering within 10 s is `503`: the door is unavailable for that attempt |
+| Other | Claims are read from `displayName`, `givenName`, `sn`, `mail`, `telephoneNumber`, `preferredLanguage` and `modifyTimestamp` (`whenChanged` in Active Directory); the `label` is `mail`, else `displayName`. Groups (answered at `/v1/userinfo`) come from the group search, `{0}` the person's DN and `{1}` their `uid`, followed upward only with `DANN_LDAP_GROUP_NESTING=true`; in Active Directory mode, every group whose `member` is the person, nested groups followed. `DANN_LDAP_BINARY_ATTRIBUTES` (default `objectGUID`; setting it replaces that). Attached to an upstream identity source: `DANN_LDAP_MATCH_ATTRIBUTE`, the attribute holding that identity source's key | `DANN_BANKID_SEALING_KEY` (32 random bytes, base64; rotating fails ceremonies in flight), `DANN_BANKID_DISPLAY_WINDOW` (default `3m`). A completed identification reports `amr` `mfa` |
+| Refusals | Wrong username or password, or a blank password, `400`; directory unreachable `503` + `Retry-After: 30` (`DANN-64007`); a realm's JWKS unreachable `DANN-64006` | BankID not answering within 10 s is `503`: the identity source is unavailable for that attempt |
 
-The monitoring token, licence file, audit key, logging and TLS are set as for every DANN service (the
-`dann-deployment` skill). The BankID door's icon and label are the operator's own upload; BankID's logo guidelines are
+Both connectors read every setting from its one `DANN_*` environment variable; an empty value counts as unset. A `DANN_LDAP_*` / `DANN_BANKID_*` name the
+connector does not list stops its start, naming it. A PKCS#12 file is not read: convert the relying-party certificate to a PEM chain and an
+unencrypted PEM key.
+
+The monitoring token (`DANN_SECURITY_MONITORING_TOKEN`), licence file, audit key, logging (`DANN_LOGGING_*`), tracing
+and OTLP export (`DANN_TRACING_SAMPLING_PROBABILITY`, `DANN_OTLP_*`, `DANN_OBSERVABILITY_OTLP_METRICS_ENABLED`), a
+management port (`DANN_MANAGEMENT_PORT`) and TLS on the connector's own port (`DANN_SERVER_TLS_CERTIFICATE`,
+`DANN_SERVER_TLS_PRIVATE_KEY`, PEM, the key unencrypted) take the same names as on `dann-access` (the `dann-deployment`
+and `dann-observability` skills). The images hold no shell; a command probe runs `/dann-ldap-authentication probe
+readiness` or `/dann-bankid-authentication probe readiness` (`liveness` likewise), and each image runs as uid and gid
+`65532`, so a mounted certificate, key or licence file must be readable by it. The BankID identity source's icon and label are the operator's own upload; BankID's logo guidelines are
 the operator's to meet.

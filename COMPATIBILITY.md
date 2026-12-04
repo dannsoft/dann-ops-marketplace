@@ -7,14 +7,16 @@ train.
 
 | Plugin release | Supports DANN trains | Status |
 | :--- | :--- | :--- |
-| `2026.0.x` | `2026.0.x` | current |
+| `2027.0.x` | `2027.0.x` | current |
+| `2026.0.4` | `2026.0.x` | end-of-life |
 
-`2026.0.4` is DANN's first release. From the next train on, a plugin release supports **the current release train
-and the one before it**: two trains cover any sane upgrade window.
+A plugin release supports the current release train and the one before it, where an installation can upgrade from
+one to the other in place. `2027.0.0` cannot be reached in place from `2026.0.x`: a `2027.0.0` installation is set up
+anew, so the `2027.0.x` plugin covers `2027.0.x` alone.
 
 ## Patch differences are assumed non-breaking
 
-A skill written for `2026.0.4` applies to all `2026.0.x`. If a patch release changes an operator-visible surface — an
+A skill written for `2027.0.0` applies to all `2027.0.x`. If a patch release changes an operator-visible surface — an
 environment variable, an actuator/admin endpoint, a license flag's effect, a worker task, or an error code — the
 corresponding skill is updated in lockstep.
 
