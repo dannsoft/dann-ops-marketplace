@@ -1,4 +1,4 @@
-# DANN Worker tasks: reference (`2027.0.x`)
+# DANN Worker tasks: reference (`2027.1.x`)
 
 The tasks, their environment, and the two ways to schedule them (an external scheduler running one-shot tasks, or the
 built-in `schedule` daemon). See `SKILL.md` for the licence and the traps.
@@ -10,13 +10,13 @@ Audit add-on (or Business Advanced); the task runs and removes either way.
 
 | Command | Args | What it does | Audits | In the published recipes |
 | :--- | :--- | :--- | :--- | :--- |
-| `refresh-keys` | `[rotation-period=P28D]` | Gives each kind of key whose newest key is older than the rotation period a successor: every realm's encryption key and signing keys per algorithm, and the installation's own signing key. Keys have no expiry: as it rotates, it removes each replaced key nothing can still need | yes | on |
+| `refresh-keys` | `[rotation-period=P28D]` | Gives each kind of key whose newest key is older than the rotation period a successor: every realm's encryption key and signing keys per algorithm, and the installation's own signing key. Keys have no expiry: as it rotates, it removes each replaced key once nothing can still need it | yes | on |
 | `remove-expired-refresh-tokens` | — | Deletes expired refresh tokens and expired access-token revocation records | yes | on |
 | `remove-expired-authorization-codes` | — | Deletes expired authorization codes | yes | on |
 | `remove-expired-password-reset-codes` | — | Deletes expired password-reset codes | yes | on |
-| `remove-expired-client-assertion-uses` | — | Deletes expired records of `private_key_jwt` assertions | no | on |
-| `remove-expired-challenges` | — | Deletes expired sign-in-code challenges and password replacement codes | yes | on |
-| `remove-expired-login-records` | — | Deletes login records that are over: presences past their absolute lifetime and pending records never redeemed (the console's own sign-in included) | no | on |
+| `remove-expired-client-assertion-uses` | — | Deletes records of used `private_key_jwt` assertions that are no longer needed | no | on |
+| `remove-expired-challenges` | — | Deletes expired sign-in-code challenges and password replacement codes, and records of sent codes that are no longer needed | yes | on |
+| `remove-expired-login-records` | — | Deletes login records that are over: presences past their absolute lifetime, pending records never redeemed, and sign-in records no longer needed (the console's own sign-in included) | no | on |
 | `remove-inactive-users` | — | Removes people anchored to an identity source other than DANN's own store who have not signed in through it for the realm's effective inactivity period (`USER_REMOVED`). A realm with no period loses nobody | yes | **off** |
 | `finish-identity-source-removals` | — | Finishes an identity source removal that stopped part-way: its remaining people (`USER_REMOVED`), then the identity source. Fails the run while any stays incomplete | yes | on |
 | `carry-out-erasure-requests` | — | Removes every person each pending erasure request names (`USER_REMOVED`), then deletes the request; one with a failed removal stays pending and the run fails. The trail records the kind of identifier and the subjects removed, never the identifier | yes | on |
@@ -31,13 +31,13 @@ days (`28`). An unparseable or non-positive period fails the run, and so does a 
 P28D` is refused; write `refresh-keys P28D`).
 
 The usage text also lists `revoke-client-brought-keys`. It serves only an installation carried over from an earlier
-release; an installation set up on `2027.0.x` has no use for it. Never schedule it.
+release; an installation set up on `2027.0.0` or later has no use for it. Never schedule it.
 
 `migrate-field-encryption` flags:
 
 - `--reset`: discard the checkpoints and re-scan every table from the start (e.g. to re-verify a completed pass).
-- `--urgent`: **breach response**. The throttle, the adaptive back-off and the batch limit are off, so a *single*
-  invocation drains every table to completion. **Exits non-zero if any value could not be migrated**, which is the gate
+- `--urgent`: **breach response**. Unthrottled and unbounded, so a *single* invocation finishes every
+  table. **Exits non-zero if any value could not be migrated**, which is the gate
   on removing a compromised key. Not for routine rotation.
 
 ## Environment
@@ -45,11 +45,10 @@ release; an installation set up on `2027.0.x` has no use for it. Never schedule 
 | Variable | Tasks | Notes |
 | :--- | :--- | :--- |
 | `DANN_DATABASE_URL` / `DANN_DATABASE_USERNAME` / `DANN_DATABASE_PASSWORD` | all | The already-migrated schema (`postgresql://db:5432/dann`). The worker carries no migrations |
-| `DANN_ENCRYPT_KEY` (or the key file) | all, above all `refresh-keys` | The **same** at-rest key the services use |
+| `DANN_ENCRYPT_KEY` (or the key file) | all, above all `refresh-keys` | The **same** key the services use: the services cannot use realm keys made under another |
 | `DANN_ENCRYPT_MODE` and the field-encryption keys | `migrate-field-encryption` | The same settings the services use; see `dann-field-encryption` |
 | Licence file at `/run/secrets/dann-license-key` (or `DANN_LICENSE_KEY_FILE` / `DANN_LICENSE_KEY`) | all | The same licence as the services: audit entries need Audit, the field-encryption migration needs Business Advanced |
 | Audit master key at `/run/secrets/dann-audit-master-key` | all | Optional, the same as the services |
-| `DANN_INSTANCE_ISSUER` | all | The installation's issuer, the same value as the console's. Unset, the installation signs nothing and no instance event can be written |
 | `DANN_SECURITY_MONITORING_TOKEN` | `schedule` | Its actuator on `8080`. A one-shot run serves nothing |
 | `DANN_USERS_INACTIVITY_MAXIMUM` | `remove-inactive-users` | Instance maximum a realm's inactivity period is narrowed to; set the same on the console. Unset: no maximum |
 | `DANN_EVENTS_RETENTION_MAXIMUM` | `remove-revoked-credentials-and-grants` | Instance maximum of event retention (default `P90D`); set the same on the console and `dann-events` |
@@ -65,7 +64,7 @@ Multi-instance-safe: the external scheduler alone decides when a task runs. A ru
 ```yaml
 apiVersion: batch/v1
 kind: CronJob
-metadata: { name: dann-remove-expired-refresh-tokens }
+metadata: { name: dann-expire-refresh, labels: { dann.se/task: remove-expired-refresh-tokens } }
 spec:
   schedule: "0 * * * *"                     # five-field crontab here: this is Kubernetes, not the daemon
   concurrencyPolicy: Forbid                 # never overlap a run with itself
@@ -76,7 +75,7 @@ spec:
           restartPolicy: Never
           containers:
             - name: worker
-              image: dannsoft/dann-worker:2027.0.0
+              image: dannsoft/dann-worker:2027.1.0
               args: ["remove-expired-refresh-tokens"]
               envFrom: [{ secretRef: { name: dann-worker } }]   # DANN_DATABASE_*, DANN_ENCRYPT_KEY
               volumeMounts: [{ name: licence, mountPath: /run/secrets/dann-license-key, subPath: dann-license-key, readOnly: true }]
@@ -124,7 +123,7 @@ mid-pass resumes from its checkpoint on the next start.
 
 | Task | Kind | Default |
 | :--- | :--- | :--- |
-| `refresh-keys` | **cron** | `0 0 3 1 * *`: 03:00 on the 1st, monthly. With `rotation-period` `P28D`, a monthly pass rotates each key once per cycle. A replaced signing key keeps verifying what it signed until the pass removes it |
+| `refresh-keys` | **cron** | `0 0 3 1 * *`: 03:00 on the 1st, monthly. With `rotation-period` `P28D`, a monthly pass rotates each key once per cycle. Tokens signed before a rotation keep verifying until they expire |
 | `remove-expired-refresh-tokens` | fixed delay | `PT1H`, initial delay `PT30S` |
 | `remove-expired-authorization-codes` | fixed delay | `PT10M`, initial delay `PT1M` |
 | `remove-expired-password-reset-codes` | fixed delay | `PT10M`, initial delay `PT1M` |
@@ -150,8 +149,8 @@ its start.
 | `DANN_SCHEDULER_ENABLED` | boolean | `false` | Master switch. Off ⇒ start, warn, idle |
 | `DANN_SCHEDULER_<TASK>_ENABLED` | boolean | `false` | Opt-in, per task |
 | `DANN_SCHEDULER_<TASK>_INTERVAL` | Duration | see table | Fixed delay (end of one run → start of the next). **Mutually exclusive with `_CRON`** |
-| `DANN_SCHEDULER_<TASK>_CRON` | String | `0 0 3 1 * *` (`refresh-keys`) | **Six-field cron** or a macro (`@daily`). **Mutually exclusive with `_INTERVAL`** |
-| `DANN_SCHEDULER_<TASK>_ZONE` | ZoneId | UTC, or `TZ` | Timezone the cron is evaluated in. Ignored without `_CRON` |
+| `DANN_SCHEDULER_<TASK>_CRON` | String | `0 0 3 1 * *` (`refresh-keys`) | **Six-field cron**, seconds first, or a macro (`@daily`). **Mutually exclusive with `_INTERVAL`** |
+| `DANN_SCHEDULER_<TASK>_ZONE` | zone | UTC, or `TZ` | Timezone the cron is evaluated in. Ignored without `_CRON` |
 | `DANN_SCHEDULER_<TASK>_INITIAL_DELAY` | Duration | see table | Delay before the first run. Ignored with `_CRON` |
 | `DANN_SCHEDULER_REFRESH_KEYS_ROTATION_PERIOD` | Duration | `P28D` | A kind of key gets a successor once its newest key is older than this. `DANN_SCHEDULER_REFRESH_KEYS_EXPIRATION` and `…_ROTATION_THRESHOLD` stop the start |
 | `DANN_SCHEDULER_MIGRATE_FIELD_ENCRYPTION_PASS_INTERVAL` | Duration | `PT10S` | Delay between passes **while work remains** |
@@ -160,6 +159,7 @@ its start.
 | `DANN_SCHEDULER_MIGRATE_FIELD_ENCRYPTION_RESET` | boolean | `false` | Discard checkpoints **once at startup**, then drain |
 | `DANN_SCHEDULER_THREADS` | int | `2` | Scheduler threads. Not 1: the drain can hold a thread for a long time and would stall the cleanups |
 | `DANN_SCHEDULER_SHUTDOWN_TIMEOUT` | Duration | `30s` | In-flight window on `SIGTERM` |
+| `DANN_SCHEDULER_RUN_TIMEOUT` | Duration | `PT30M` | The longest one run of a task may take. A run past it is cancelled and recorded as failed (`DANN-60006`); the task runs again at its next time |
 
 ### Cron syntax: six fields, not five
 
@@ -167,17 +167,18 @@ its start.
 `@daily`, `@weekly`, `@monthly`, `@yearly` work; there is no year field. **A five-field crontab expression is rejected
 at startup**, deliberately: the alternative is a daemon that starts happily and never fires.
 
-`zone` defaults to UTC (or the `TZ` override). Set it when the window is a *local* wall-clock time that must survive
-daylight saving: `zone: Europe/Stockholm` with `cron: "0 0 3 * * SUN"` fires at 03:00 Stockholm time year-round.
+`_ZONE` defaults to UTC (or the `TZ` override). Set it when the window is a *local* wall-clock time that must survive
+daylight saving: `DANN_SCHEDULER_REFRESH_KEYS_ZONE=Europe/Stockholm` with
+`DANN_SCHEDULER_REFRESH_KEYS_CRON=0 0 3 * * SUN` fires at 03:00 Stockholm time year-round.
 
 ### Failure behaviour
 
-| Code | Means |
-| :--- | :--- |
-| `DANN-60001` | A task failed. In the daemon the schedule survives: it runs again at its next time, and a failing task never stops the others. A one-shot run exits non-zero |
-| `DANN-60002` | An invalid schedule (bad cron, unknown zone, both `cron` and `interval`, a non-positive duration), or the removed `DANN_SCHEDULER_REFRESH_KEYS_EXPIRATION` / `…_ROTATION_THRESHOLD`: the daemon refuses to start |
-| `DANN-60003` | A run could not be recorded for the console's installation status; the task itself ran |
-| `DANN-60004` | The `TZ` variable names no known zone; the worker falls back to UTC |
+A failed task (`DANN-60001`) runs again at its next time and never stops the others; a one-shot run exits non-zero.
+An invalid schedule (`DANN-60002`) stops the daemon's start. A run past `DANN_SCHEDULER_RUN_TIMEOUT` (`DANN-60006`)
+is cancelled and recorded as failed. Every `DANN-600xx` code, with its meaning and what to do:
+<https://dann.se/docs/error-codes#dann-worker>.
+
+A `TZ` that names no zone stops the start, as on every service.
 
 The console's `workerTasks` status shows each task's `started_at`, `finished_at`, `outcome` and, on failure,
 `error_code`. A start with no finish is a run in progress, or one that died.

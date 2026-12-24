@@ -1,4 +1,4 @@
-# DANN controller: install and resource reference (`2027.0.x`)
+# DANN controller: install and resource reference (`2027.1.x`)
 
 The install manifest and its Role, the Secrets, every field of the `Dann` resource (with the `ldap`, `bankid`, `relay`
 and worker task settings), what the controller creates, the rollout order, and the controller's own environment. See
@@ -16,7 +16,7 @@ release it belongs to. Its objects:
 | ServiceAccount | `dann-controller` | In namespace `dann`. |
 | Role | `dann-controller` | The verbs in [the Role](#the-role), in namespace `dann` only. |
 | RoleBinding | `dann-controller` | Binds the Role to the ServiceAccount `dann-controller` in namespace `dann`. |
-| Deployment | `dann-controller` | `replicas: 1`, strategy `Recreate`, `serviceAccountName: dann-controller`, image `dannsoft/dann-controller:<release>`; runs as non-root user `1000`, read-only root filesystem, every capability dropped, an `emptyDir` at `/tmp`; requests `50m` CPU and `128Mi`, limit `256Mi` memory. No ports, no probes. |
+| Deployment | `dann-controller` | `replicas: 1`, strategy `Recreate`, `serviceAccountName: dann-controller`, image `dannsoft/dann-controller:<release>`; runs as non-root user and group `65532`, read-only root filesystem, every capability dropped, an `emptyDir` at `/tmp`; requests `50m` CPU and `32Mi`, limit `64Mi` memory. No ports, no probes. |
 
 To install into another namespace, replace every `namespace: dann` in the manifest: a RoleBinding names its
 ServiceAccount's namespace.
@@ -29,7 +29,7 @@ ServiceAccount's namespace.
 | `danns/status` | `patch` | The status it writes |
 | `danns/finalizers` | `update` | An owner reference that holds the resource until its objects are gone |
 | `deployments`, `cronjobs`, `services` | `get`, `create`, `patch`, `delete` | Applied, read for their rollout, removed when no longer named |
-| `configmaps`, `serviceaccounts` | `create`, `patch` | Applied; removed only with the resource |
+| `configmaps`, `serviceaccounts` | `get`, `create`, `patch` | Applied; removed only with the resource |
 | `jobs` | `create`, `get` | The one `refresh-keys` run after first setup |
 | `secrets` | `get`, `create` | Reads the Secrets the resource references; creates its own once. Never lists, replaces or deletes one |
 
@@ -57,8 +57,8 @@ kubectl -n dann create secret generic dann-secrets \
 kubectl -n dann create secret generic dann-license --from-file=dann-license-key=./license.key
 ```
 
-Back up `DANN_ENCRYPT_KEY` with the database: without it the data cannot be read. The database URL has no `r2dbc:` or
-`jdbc:` prefix and no user, password or options.
+Back up `DANN_ENCRYPT_KEY` with the database: without it the data cannot be read. The database URL has no user, password or
+options.
 
 ## The Dann resource
 
@@ -70,7 +70,7 @@ kind: Dann
 metadata:
   name: dann                       # objects are named <resource name>-<part>: dann-console, dann-access, …
 spec:
-  version: "2027.0.0"
+  version: "2027.1.0"
   instanceIssuer: https://dann-console.example.com
   defaultIssuer: https://auth.example.com
   database: {name: dann-database}
@@ -83,7 +83,8 @@ spec:
   migrations: manual
 ```
 
-`kubectl explain dann.spec` describes every field on the cluster. `database` and `instanceApplication` name a whole
+`kubectl explain dann.spec` describes every field on the cluster. The resource's name is an RFC 1035 label of at most
+34 characters, so that every object named from it fits. `database` and `instanceApplication` name a whole
 Secret, `{name}`; every other secret field names one key of a Secret, `{name, key}`, in the resource's namespace.
 
 | Field | Required | What it holds | Becomes |
@@ -101,12 +102,13 @@ Secret, `{name}`; every other secret field names one key of a Secret, `{name, ke
 | `instanceApplication` | no | `{name}` of a Secret with keys `client_id` and `client_secret`, for an installation already set up | the controller's identity |
 | `auditMasterKey` | no | `{name, key}` of the audit master key | a file at `/run/secrets/dann-audit-master-key` |
 | `breakGlassKey` | no | `{name, key}`; referencing one arms break glass. Absent by default | `DANN_CONSOLE_BREAK_GLASS_KEY` (console) |
-| `components` | no | The optional services, each off unless named: `events`, `gateway`, `rules`, `ldap`, `bankid`, `relay` | one Deployment each |
+| `components` | no | The optional services, each off unless named: `events`, `gateway`, `rules`, `ldap`, `bankid`, `relay`. `dann-events` also runs unnamed while events are on ([below](#when-dann-events-runs)) | one Deployment each |
 | `gateway` | no | `mode`: `MULTI_REALM` (default), `SINGLE_REALM` or `TRANSPARENT`; `singleRealmId`, required unless the mode is `MULTI_REALM` | `DANN_GATEWAY_MODE`, `DANN_GATEWAY_SINGLE_REALM_ID` |
 | `ldap` | when `components` names `ldap` | [The LDAP connector's settings](#ldap) | `DANN_LDAP_*` |
 | `bankid` | when `components` names `bankid` | [The BankID connector's settings](#bankid) | `DANN_BANKID_*` |
 | `relay` | when `components` names `relay` | [The relay's settings](#relay) | `DANN_RELAY_*` |
 | `worker.tasks` | no | One entry per worker task: `enabled` and a cron `schedule`, at [the published defaults](#worker-tasks) | one CronJob per enabled task |
+| `sizes` | no | The replicas, resources and limits of each service: `sizes.<service>` (`console`, `access`, or the name `components` gives it) with `replicas`, `cpuRequest`, `cpuLimit`, `memoryLimit`, `processors`, `maxConnections`, `databaseConnections`, `passwordHashingConcurrency` and `requestGateConcurrency` (`dann-sizing` skill, reference) | the Deployments' replicas, resources and `DANN_*` limits |
 | `migrations` | no | `manual` (default): pending migrations wait for an operator. `automatic`: the controller runs them before the other services roll | |
 
 The definition refuses a resource that names `ldap`, `bankid` or `relay` in `components` without its settings, and a
@@ -115,8 +117,9 @@ gateway mode other than `MULTI_REALM` without `singleRealmId`.
 ### `ldap`
 
 All required: `urls`, `base`, `username`, `password` (`{name, key}`), `userSearchBase`, `userSearchFilter`,
-`groupSearchBase`, `groupSearchFilter`, and `callers` with `audience`, `realmId`, `issuer` and `jwksUri`. Each is the
-`DANN_LDAP_*` setting of the same meaning (the `dann-external-identity` skill).
+`groupSearchBase`, `groupSearchFilter`, and `callers` with `audience`, `realmId`, `issuer` and `jwksUri`. Optional:
+`activeDirectory` (default `false`) and `activeDirectoryDomain`. Each is the `DANN_LDAP_*` setting of the same meaning
+(the `dann-external-identity` skill).
 
 ```yaml
 ldap:
@@ -171,34 +174,39 @@ The shipped mail relay (`dann-webhook-email-relay`). A setting left out is the r
 | `mail.username`, `mail.password` | no, set together | no authentication | `DANN_RELAY_MAIL_USERNAME`, `DANN_RELAY_MAIL_PASSWORD` (`{name, key}`) |
 | `mail.connectTimeout` | no | `PT2S` | `DANN_RELAY_MAIL_CONNECT_TIMEOUT` |
 | `mail.responseTimeout` | no | `PT5S` | `DANN_RELAY_MAIL_RESPONSE_TIMEOUT` |
-| `mail.tries` | no | `3` | `DANN_RELAY_MAIL_TRIES` |
-| `mail.pauseBetweenTries` | no | `PT0.25S` | `DANN_RELAY_MAIL_PAUSE_BETWEEN_TRIES` |
+| `mail.tries` | no | `20` | `DANN_RELAY_MAIL_ATTEMPTS` |
+| `mail.pauseBetweenTries` | no | `PT0.25S` | `DANN_RELAY_MAIL_PAUSE_BETWEEN_ATTEMPTS` |
+| `responseTimeout` | no | `PT8S` | `DANN_RELAY_RESPONSE_TIMEOUT` |
+| `maxWaitingMails` | no | `10000`, at least 1 | `DANN_RELAY_MAX_WAITING_MAILS` |
+| `mail.lifetime` | no | `PT1H` | `DANN_RELAY_MAIL_LIFETIME` |
+| `mail.maxConnections` | no | `4`, at least 1 | `DANN_RELAY_MAIL_MAX_CONNECTIONS` |
 
 The relay's Service is reachable inside the cluster only. Registering it as an Instance Application and subscribing it
 are still the operator's steps.
 
 ### Worker tasks
 
-One CronJob per enabled task, named `<resource name>-<task>`, never overlapping its own previous run. Change the
+One CronJob per enabled task, named `<resource name>-<short name>` and labelled `dann.se/task` with the task's own
+name, never overlapping its own previous run. Change the
 minute and hour freely. An enabled task with an empty schedule gets no CronJob and is reported as
 `TaskWithoutSchedule`.
 
-| Task | Enabled | Schedule |
-| :--- | :--- | :--- |
-| `refresh-keys` | yes | `0 3 1 * *` |
-| `remove-expired-refresh-tokens` | yes | `0 * * * *` |
-| `remove-expired-authorization-codes` | yes | `*/10 * * * *` |
-| `remove-expired-client-assertion-uses` | yes | `*/10 * * * *` |
-| `remove-expired-password-reset-codes` | yes | `*/10 * * * *` |
-| `remove-expired-challenges` | yes | `*/10 * * * *` |
-| `remove-inactive-users` | no | `0 4 * * *` |
-| `finish-identity-source-removals` | yes | `0 4 * * *` |
-| `carry-out-erasure-requests` | yes | `0 * * * *` |
-| `remove-revoked-credentials-and-grants` | yes | `0 4 * * *` |
-| `remove-expired-login-records` | yes | `0 * * * *` |
-| `remove-ungranted-national-identity-numbers` | yes | `0 4 * * *` |
-| `check-system-drift` | no | `0 */6 * * *` |
-| `migrate-field-encryption` | no | (empty: give it a schedule when you enable it) |
+| Task | CronJob short name | Enabled | Schedule |
+| :--- | :--- | :--- | :--- |
+| `refresh-keys` | `refresh-keys` | yes | `0 3 1 * *` |
+| `remove-expired-refresh-tokens` | `expire-refresh` | yes | `0 * * * *` |
+| `remove-expired-authorization-codes` | `expire-codes` | yes | `*/10 * * * *` |
+| `remove-expired-client-assertion-uses` | `expire-assertions` | yes | `*/10 * * * *` |
+| `remove-expired-password-reset-codes` | `expire-resets` | yes | `*/10 * * * *` |
+| `remove-expired-challenges` | `expire-challenges` | yes | `*/10 * * * *` |
+| `remove-inactive-users` | `inactive-users` | no | `0 4 * * *` |
+| `finish-identity-source-removals` | `source-removals` | yes | `0 4 * * *` |
+| `carry-out-erasure-requests` | `erasures` | yes | `0 * * * *` |
+| `remove-revoked-credentials-and-grants` | `revoked-grants` | yes | `0 4 * * *` |
+| `remove-expired-login-records` | `expire-logins` | yes | `0 * * * *` |
+| `remove-ungranted-national-identity-numbers` | `ungranted-nins` | yes | `0 4 * * *` |
+| `check-system-drift` | `system-drift` | no | `0 */6 * * *` |
+| `migrate-field-encryption` | `field-encryption` | no | (empty: give it a schedule when you enable it) |
 
 What each task does is the `dann-worker-tasks` skill's.
 
@@ -218,8 +226,8 @@ For a resource named `dann`, each object owned by the resource and named `<resou
 | ServiceAccount | `dann` | Mounts no token |
 | Deployment and Service | `dann-console`, `dann-access` | Always; probed on liveness and readiness, port `8080` |
 | Deployment and Service | `dann-gateway`, `dann-rules`, `dann-ldap-authentication`, `dann-bankid-authentication`, `dann-webhook-email-relay` | When named in `components` |
-| Deployment | `dann-events` | When named; it does not listen, so it has no Service |
-| CronJob | `dann-<task>` | Per enabled worker task |
+| Deployment | `dann-events` | [While it is needed](#when-dann-events-runs); it does not listen, so it has no Service |
+| CronJob | `dann-<short name>` | Per enabled worker task |
 | Job | `dann-refresh-keys-first` | Once, after first setup |
 
 Every container runs as a non-root user with a read-only root filesystem and every capability dropped. Nothing
@@ -228,6 +236,17 @@ migrates at startup. No Ingress and no database are created.
 Removing the resource removes every object it owns. The database, your Secrets and `<resource name>-instance-application`
 stay. A component or task the resource stops naming is removed when the resource owns it; an object of the same name
 it does not own is left alone.
+
+### When `dann-events` runs
+
+At each pass, when any of these holds; otherwise its Deployment is removed:
+
+- `components` names `events`;
+- the instance has events on;
+- events are off and an event still waits for delivery;
+- the controller cannot read the state (`GET /api/instance/events`, which takes `view-instance-settings`).
+
+Turning events on in the console starts `dann-events` at the next pass, with no change to the resource.
 
 ### The rollout order
 
@@ -254,9 +273,11 @@ from the pod and its ServiceAccount. A rotated ServiceAccount token is used with
 | `DANN_CONTROLLER_NAMESPACE` | the ServiceAccount's | The one namespace it acts in |
 | `DANN_CONTROLLER_SERVICE_ACCOUNT` | `/var/run/secrets/kubernetes.io/serviceaccount` | The directory holding the `token`, the `namespace` and, for `https`, the `ca.crt` |
 | `DANN_CONTROLLER_CONSOLE_URL` | `http://<resource name>-console:8080` | Where `dann-console` is, for every resource |
-| `DANN_CONTROLLER_CONSOLE_ATTEMPTS` | `10` | How many times a call to the console, or a write of its own Secret, is tried again |
+| `DANN_CONTROLLER_CONSOLE_ATTEMPTS` | `11` | How many times a call to the console, or a write of its own Secret, is tried in all, the first try among them; at least `1` |
 | `DANN_CONTROLLER_CONSOLE_MIN_BACKOFF` | `PT1S` | The first pause before trying again |
 | `DANN_CONTROLLER_CONSOLE_MAX_BACKOFF` | `PT30S` | The longest pause before trying again |
+| `DANN_CONTROLLER_CONSOLE_CONNECT_TIMEOUT` | `PT5S` | How long a call to the console waits for its connection |
+| `DANN_CONTROLLER_CONSOLE_RESPONSE_TIMEOUT` | `PT30S` | How long a call to the console waits for its whole answer; running the pending migrations and first setup wait up to five minutes |
 | `DANN_CONTROLLER_WATCH_TIMEOUT` | `PT5M` | How long the API server keeps one watch open |
 | `DANN_CONTROLLER_WATCH_MIN_BACKOFF` | `PT1S` | The first pause after a failed watch |
 | `DANN_CONTROLLER_WATCH_MAX_BACKOFF` | `PT30S` | The longest pause after failed watches in a row |

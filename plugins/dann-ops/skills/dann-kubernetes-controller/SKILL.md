@@ -5,7 +5,7 @@ description: 'Run DANN on Kubernetes with dann-controller: install it, describe 
 
 # DANN controller
 
-Applies to DANN `2027.0.x`. `dann-controller` (image `dannsoft/dann-controller`) runs DANN on Kubernetes from one
+Covers DANN `2027.1.x`. `dann-controller` (image `dannsoft/dann-controller`) runs DANN on Kubernetes from one
 `Dann` resource: it creates and keeps every service in that resource's namespace, sets the installation up, runs the
 upgrade order, and reports in the resource's `status`. It is one of three ways to run DANN on Kubernetes, beside the
 Helm chart and plain manifests: never combine them. What every installation needs (issuers, keys, first setup,
@@ -24,7 +24,7 @@ Reference files:
 
 ## Version check
 
-The controller has no Actuator; its version is its image tag. Stop if it or the console is outside `2027.0.x`:
+The controller has no Actuator; its version is its image tag. Stop if it or the console is outside `2027.1.x`; for a `2027.0.x` service use this plugin's release `2027.0.0`:
 
 ```bash
 kubectl -n dann get deployment dann-controller -o jsonpath='{.spec.template.spec.containers[0].image}'
@@ -38,8 +38,8 @@ During an upgrade the console runs ahead of the rest for a while: the prescribed
 ## Licence
 
 The controller needs and checks no licence. Without `spec.license` the installation is Free. Each component checks its
-own: `gateway` needs Business Advanced, `ldap` Basic, `bankid` the eID add-on (each refuses to start without it);
-`rules` is of use only on Business Advanced; `events` back-channel logout needs Basic. Check `/actuator/license` on
+own: `gateway` and `rules` need Business Advanced, `ldap` Basic, `bankid` the eID add-on (each refuses to start without
+it); back-channel logout through `dann-events` needs Basic. Check `/actuator/license` on
 the console (`effective: true`, the flags, `releaseYear` against `spec.version`). The `dann-licensing` skill covers
 the flags and what to tell the operator when one is off.
 
@@ -78,12 +78,22 @@ the flags and what to tell the operator when one is off.
    empty installation the controller runs first setup, creating only its own Instance Application, and `refresh-keys`
    once. **No console admin exists yet**: with the credentials in `<resource name>-instance-application`, take a token
    at `POST /api/instance/token` and create the first admin with `POST /api/admin/users` and
-   `POST /api/admin/users/permissions` (`dann-realm-provisioning` skill).
+   `POST /api/admin/users/permissions` (`dann-realm-provisioning` skill). Its generated password is replaced by a
+   code, so this takes a relay, and events on; with neither, use break glass (`spec.breakGlassKey`),
+   which needs no code. Give `dann` those credentials in its environment (`dann-command-line` skill),
+   then:
+
+   ```bash
+   dann instance-setting change --name events --value on      # the controller then starts dann-events
+   dann console-admin create --username admin --email admin@example.com --secret-file generated-password
+   dann operation list --json | jq -r '.[] | select(.scope == "INSTANCE") | "--operation", .identifier' \
+     | xargs dann console-admin-permission grant --username admin --dann-wide
+   ```
 6. Back up `<resource name>-instance-application`, and route traffic to the Services `dann-access` and `dann-console`
    (port `8080`) with your own Ingress or gateway.
 
 **On an installation already set up**: register an Instance Application in the console, issue it a secret, grant it
-`view-installation-status` (and `run-migration` for `automatic`), store `client_id` and `client_secret` in a Secret,
+`view-installation-status` and `view-instance-settings` (and `run-migration` for `automatic`), store `client_id` and `client_secret` in a Secret,
 and name it in `spec.instanceApplication: {name: <secret>}`.
 
 ## Reading status
@@ -111,7 +121,7 @@ of them up.**
 4. **Change `spec.version`** and apply. Only the console moves until the schema is current (`ConsoleRollingOut`,
    then with `manual`, `MigrationsPending`).
 5. **With `manual`, run the pending migrations from the console** (its screen, or
-   `POST /api/admin/system/migrations/execute` with `run-migration`).
+   `POST /api/admin/system/migrations/execute` with `run-migration`, or `dann migration run`).
 6. **Watch it finish**: `RUNNING` at the new version, `Reconciled`, `InstallationUp`.
 
 Rolling back across a release year is not supported.
@@ -123,6 +133,8 @@ log's `DANN-610xx` code, and match it in reference-status.md. Most often:
 
 - **`MigrationsPending`**: run the migrations from the console, or grant `run-migration` and use `automatic`.
 - **`NoIdentity` / `TokenRefused`**: reference a current Instance Application in `spec.instanceApplication`.
+- **`dann-events` runs though events are off**: an event still waits, `components` names `events`, or the Instance
+  Application lacks `view-instance-settings`.
 - **`SecretUnreadable`**: create the Secret and key the resource names, in its namespace.
 - **`ObjectNotApplied`, `DANN-61001`, `DANN-61014`**: the Role lacks a verb or is not the release's; re-apply
   `install.yaml`.

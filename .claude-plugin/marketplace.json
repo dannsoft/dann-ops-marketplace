@@ -11,8 +11,8 @@
     {
       "name": "dann-ops",
       "source": "./plugins/dann-ops",
-      "description": "Operate the DANN identity platform: licence tiers, deployment and the Kubernetes controller, realm provisioning, sign-in sources, field-level encryption, gateway, OIDC proxy, events and mail, rules, worker tasks, observability and troubleshooting",
-      "version": "2027.0.0"
+      "description": "Operate the DANN identity platform: licence tiers, deployment and the Kubernetes controller, realm provisioning, the command line, sign-in sources, field-level encryption, gateway, OIDC proxy, events and mail, rules, worker tasks, sizing and tuning, observability and troubleshooting",
+      "version": "2027.1.0"
     }
   ]
 }

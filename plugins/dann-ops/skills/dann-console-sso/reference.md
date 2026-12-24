@@ -1,4 +1,4 @@
-# Console admin SSO: reference (`2027.0.x`)
+# Console admin SSO: reference (`2027.1.x`)
 
 Every setting is a `DANN_SECURITY_OAUTH2_*` variable.
 
@@ -16,7 +16,8 @@ Every setting is a `DANN_SECURITY_OAUTH2_*` variable.
 | `DANN_SECURITY_OAUTH2_ROLES_CLAIM` | `roles` | The id_token claim a mapping looks in when it names none (your provider's group/role claim) |
 | `DANN_SECURITY_OAUTH2_USERNAME_CLAIM` | `preferred_username` | Claim used as the admin's username, assigned once at first sign-in (`sub` when the claim is longer than 50 characters) |
 | `DANN_SECURITY_OAUTH2_EMAIL_CLAIM` | `email` | Claim used as the email; an address DANN does not accept as an e-mail address refuses the sign-in |
-| `DANN_SECURITY_OAUTH2_RESPONSE_TIMEOUT` | `30s` | How long the provider's answer may take; a connection to it may take 5 seconds |
+| `DANN_SECURITY_OAUTH2_RESPONSE_TIMEOUT` | `30s` | How long the provider's answer may take, for discovery, the token and the keys |
+| `DANN_SECURITY_OAUTH2_CONNECT_TIMEOUT` | `5s` | How long a connection to the provider may take |
 | `DANN_SECURITY_OAUTH2_MAPPINGS_<n>_CLAIM_NAME`, `_CLAIM_VALUE`, `_REALM_ID`, `_OPERATIONS` | none | The deployment mappings, numbered from 0 (below); operations comma-separated |
 
 When `DANN_SECURITY_OAUTH2_ENABLED=true`, `DANN_SECURITY_OAUTH2_CLIENT_ID` and `DANN_SECURITY_OAUTH2_ISSUER_URI`

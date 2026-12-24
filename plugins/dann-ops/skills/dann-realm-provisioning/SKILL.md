@@ -5,18 +5,20 @@ description: 'Provision DANN through the console admin API: first-run setup, adm
 
 # DANN realm provisioning
 
-Applies to DANN `2027.0.x`. Provisioning is the **console** admin API (JSON and form HTTP); the console's screens drive
-the same endpoints. Use the screens for one-off changes and the API for repeatable setup. Confirm the console version,
-and stop if it is outside `2027.0.x`:
+Applies to DANN `2027.1.x`. Provisioning is the **console** admin API (JSON and form HTTP); the console's screens drive
+the same endpoints, and so does the command line `dann` (`dann-command-line` skill). Use the screens for one-off
+changes, and `dann` for repeatable setup, or the API where a program calls it. Confirm the console version, and stop if
+it is outside `2027.1.x`; for a `2027.0.x` service use this plugin's release `2027.0.0`:
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://console:8080/actuator/info   # build.version
 ```
 
-**reference.md**: every admin endpoint with its body, answer and licence marker (bootstrap and sign-in, realms and
-keys, systems and application users, workloads, credentials, people, identity sources, acr rules, subscriptions,
-console admins and permissions, the instance, gateway routes), the per-endpoint encodings, and a table of which tier
-each provisioning act needs.
+**reference.md**: the provisioning endpoints with their bodies, answers and licence markers (bootstrap and sign-in,
+realms and keys, appearance and languages, systems and application users, workloads, credentials, people and their
+lists, custom attributes, identity sources, acr rules, rulesets, subscriptions, console admins and permissions, the
+instance, gateway routes and header rules), the per-endpoint encodings, and a table of which tier each provisioning act
+needs.
 
 ## Licence
 
@@ -29,8 +31,8 @@ identity sources need Basic; invitations, password reset, passkeys and a least s
 routes need Business Advanced (full map in reference.md; tiers themselves: `dann-licensing` skill).
 
 If the licence lacks what is asked for, say so first, name the smallest tier or add-on that adds it, and point at
-<https://www.dann.se/pricing>; never quote a price. Some acts the console **refuses** (`403` or `400`); others it
-**stores** and dann-access refuses at sign-in. Reading, removing and turning something off are never refused for the
+<https://www.dann.se/pricing>; never quote a price. The console **refuses** (`403` or `400`) to add or widen
+what the licence does not cover; what a lapsed licence leaves stored stays, and stops working at use. Reading, removing and turning something off are never refused for the
 licence.
 
 ## Traps
@@ -58,8 +60,36 @@ licence.
 6. **The realm's issuer is fixed at creation.** Omitted, it is `{DANN_OIDC_DEFAULT_ISSUER}/realms/{id}` (console
    default `http://localhost:8080`). Pass `issuer` (the address people reach dann-access on), or set
    `DANN_OIDC_DEFAULT_ISSUER` before creating realms.
+7. **A JSON body holds only the members the endpoint has.** A member it does not have is `400`, naming it, and
+   nothing is saved; send only the fields reference.md lists. `If-Match` and `If-None-Match` are honoured: a change
+   whose condition is false is `412` and changes nothing.
 
-## The core flow
+## The core flow with `dann`
+
+```bash
+CONSOLE=https://console.example.com
+
+# 1. First run only: the first admin. dann asks for the setup key, and writes the generated password to a new file
+dann setup complete "$CONSOLE" --admin admin --secret-file generated-password
+
+# 1b. Replace the generated password; dann asks for the new one twice
+dann console-admin-password replace "$CONSOLE" --username admin --password-file generated-password
+
+# 2. The admin signs in, in their own browser
+dann login "$CONSOLE"
+
+# 3. A realm, a system, and a workload that can access it
+dann realm create --realm acme --name Acme --issuer https://access.example.com/realms/acme
+dann system create --realm acme --name Payroll --resource-indicator https://payroll.example.com \
+  --capability "read=Read payroll"
+dann workload create --realm acme --label payroll-export --resource-indicator https://payroll.example.com \
+  --capability "https://payroll.example.com read" --secret-file payroll-export-secret
+```
+
+`dann` names a system by its resource indicator, never by its generated id. `workload create` says the `client_id` on
+standard error; with `--json` and no `--secret-file`, both are in the answer.
+
+## The core flow through the API
 
 ```bash
 CONSOLE=https://console.example.com      # the session cookie is Secure: curl keeps it from https:// or localhost
@@ -112,11 +142,12 @@ Full example in [reference.md](./reference.md#people-signing-in-to-a-system):
    `{"identity":"dann","label":"DANN","kind":"LOCAL_STORE","enabled":true}`), a connector, or an upstream OpenID
    Provider (`dann-external-identity` skill).
 5. For DANN's own store, record people (`POST …/users` with `source_identity: "dann"` and an address), then issue a
-   password (`POST …/users/credential`, answered once) or send an invitation (Business).
+   password (`POST …/users/credential`, answered once) or send an invitation (Business). Both need events on
+   (`dann-events` skill): the password is replaced by a code. While events are off they answer `409`.
 
 ## Default action
 
-`GET /api/setup`; if `setup_required`, `POST /api/setup` once; replace the generated password; sign in; read the
+`GET /api/setup` (`dann setup show`); if `setup_required`, `POST /api/setup` (`dann setup complete`) once; replace the generated password; sign in; read the
 licence; then realm → system → client_id or workload → identity source → people.
 
 - `401`: you are not sending the admin session.

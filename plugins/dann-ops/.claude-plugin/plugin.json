@@ -1,8 +1,8 @@
 {
   "name": "dann-ops",
   "displayName": "DANN Operations",
-  "version": "2027.0.0",
-  "description": "Skills for running DANN in production: licence tiers and what each unlocks, deploying and upgrading the stack (also on Kubernetes through the controller), realm provisioning, connecting directories and identity providers, console SSO, field-level encryption key rotation, gateway routing, the OIDC proxy, event delivery and mail, authorization questions to the rules service, worker tasks, OTLP observability, and error-code and HTTP troubleshooting.",
+  "version": "2027.1.0",
+  "description": "Skills for running DANN in production: licence tiers and what each unlocks, deploying and upgrading the stack (also on Kubernetes through the controller), realm provisioning, the command line dann, connecting directories and identity providers, console SSO, field-level encryption key rotation, gateway routing, the OIDC proxy, event delivery and mail, authorization questions to the rules service, worker tasks, sizing and tuning, OTLP observability, and error-code and HTTP troubleshooting.",
   "author": {
     "name": "DANN",
     "url": "https://www.dann.se"

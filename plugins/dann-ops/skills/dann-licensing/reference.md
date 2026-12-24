@@ -1,4 +1,4 @@
-# DANN licensing: reference (`2027.0.x`)
+# DANN licensing: reference (`2027.1.x`)
 
 The tiers and add-ons, every field of `/actuator/license`, the flag-to-tier table, and symptoms with what adds the
 missing feature. See `SKILL.md` for the traps and the procedure.
@@ -27,21 +27,21 @@ password grant is refused on every tier.
 
 ## Reading `/actuator/license`
 
-Served by `dann-access`, `dann-console`, `dann-gateway`, `dann-rules`, `dann-ldap-authentication` and
-`dann-bankid-authentication` (not by `dann-events`, `dann-worker` or `dann-webhook-email-relay`); needs the monitoring
-token. It reports the **effective** entitlements, what enforcement reads. Read in order:
+Served by every service but `dann-controller` and `dann-oidc-proxy` (`dann-worker` only as the `schedule` daemon);
+needs the monitoring token. It reports the **effective** entitlements, what enforcement reads. Read in order:
 
 - **`source`**: `FILE`, `ENV` or `DEFAULT`. `DEFAULT` means neither source gave a key; `FILE`/`ENV` means one was
-  given.
-- **`licenseStatus`**: `VALID`, `TAMPERED` (the licence is not valid, `DANN-70009`) or `REVOKED`.
+  read, valid or not.
+- **`licenseStatus`**: `VALID`, `TAMPERED` (it is not the licence as issued, `DANN-70009`), `EXPIRED` (its end date
+  has passed, `DANN-70011`) or `REVOKED` (`DANN-70012`).
 - **`effective`**: `true` only when `licenseStatus` is `VALID`. When `false`, the flags are the Free default, not what
   the licence claims.
-- ⚠️ **A blob that cannot be read at all** (truncated, mis-pasted) reports `source: FILE` (or `ENV`),
-  `licenseStatus: VALID`, `effective: true`, and Free flags only. The console's `GET /actuator/health/installation` shows its `license` contributor `DOWN`. Ask for the
+- ⚠️ **A truncated or mis-pasted licence** runs as the Free tier: `source` is `FILE` (or `ENV`) and the flags are Free
+  only. The console's `GET /actuator/health/installation` shows its `license` contributor `DOWN`. Ask for the
   licence again.
 - **`releaseYear`**: the newest release year the licence covers. Compare it with the image tag's year.
 - **`licenseId`**, **`orderNumber`**, **`customerNumber`**, **`purchaseDate`**: which purchase this is; quote them
-  when contacting DANN. `expirationDate` is empty on a paid licence.
+  when contacting DANN. `expirationDate` is present only on a licence with an end date (a trial).
 - **`availableAlgorithms`**: the JWT signing algorithms realms may use. RS256 always; ES256 whenever `openId` is
   true; anything else only if listed (Business Advanced).
 - **The feature flags.** Flags are cumulative; read from the top, the first row that matches is the tier:
@@ -78,8 +78,12 @@ A licence whose flags fit no row was minted to order; read it flag by flag rathe
 | Writing a ruleset, rule or value refused with 403; no asker can be granted a ruleset | `authorize` off | Business Advanced |
 | `dann-rules` does not listen on its Envoy check port | `envoyCheck` off when it started | Business Advanced |
 | Attaching a connector to an upstream identity source refused with 403 | `attachedConnector` off (it also needs `openIdProxy` and `basicAuthIdP`) | Business Advanced |
-| No service gives the licence's paid flags, log shows `DANN-70010` | This build does not accept the licence | Upgrade to a newer release, or ask for a licence for this build |
+| No service gives the licence's paid flags, log shows `DANN-70010` | The licence was not issued for this build | Upgrade to the release it was issued for, or ask for a licence for this build |
+| Paid features stop with no restart; log shows `DANN-70011` | A trial licence passed its end date | A licence without an end date, or one whose end date is ahead; install it, then restart |
+| No service gives the licence's paid flags, log shows `DANN-70012` | The licence is revoked | Ask DANN |
+| Saving a system that signs people in, an upstream or connector identity source, or a gateway route or header rule refused with 403 | The licence does not cover what is being added or widened; what is already stored stays | Basic for a system with a redirect address and for an identity source (Business for hybrid or implicit response types); Business Advanced for a gateway route or header rule. Install the licence before provisioning |
 | Field-level encryption does not encrypt: `STRICT` refuses to start (`DANN-90002`), `LENIENT` warns and writes plain text | `fieldLevelEncryption` off | Business Advanced. ⚠️ Never run the worker's field-encryption migration without it: the target becomes plain text and it **decrypts** |
 | A `403` from the console or the admin API, the operator log naming `DANN-70007` and the flag | A gated act was attempted without its flag | Match the act to the rows above |
 
-The `dann-troubleshooting` skill covers the full `DANN-700xx` family.
+Every licence code, with its meaning and what to do: <https://dann.se/docs/error-codes#licence>. Symptoms across
+services are in the `dann-troubleshooting` skill.

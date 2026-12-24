@@ -1,4 +1,4 @@
-# DANN Rules: a working Envoy configuration (`2027.0.x`)
+# DANN Rules: a working Envoy configuration (`2027.1.x`)
 
 A listener fronting one application, with the check on every route; the first route also asks the `payroll` ruleset's
 `run` rule, with the field `team`:

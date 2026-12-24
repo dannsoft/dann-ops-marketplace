@@ -1,6 +1,6 @@
-# DANN controller: status and diagnosis reference (`2027.0.x`)
+# DANN controller: status and diagnosis reference (`2027.1.x`)
 
-Every condition and reason with what to do, `status.backupSet`, the `DANN-610xx` codes, and symptoms with their causes.
+Every condition and reason with what to do, `status.backupSet`, and symptoms with their causes.
 See `SKILL.md` for the procedures, and [reference-resource.md](./reference-resource.md) for the resource and the Role.
 
 ## Conditions and reasons
@@ -16,18 +16,18 @@ See `SKILL.md` for the procedures, and [reference-resource.md](./reference-resou
 | `True` | `KeySweepRunning` | The first `refresh-keys` Job is running | Wait |
 | `True` | `MigrationsPending` | `manual`: pending migrations wait for an operator | Run them from the console |
 | `False` | `Reconciled` | Every object is as the resource describes | Nothing |
-| `False` | `SetupFailed` | `DANN-61004` | See the code |
-| `False` | `NoIdentity` | `DANN-61005` | See the code |
-| `False` | `CredentialsNotKept` | `DANN-61006` | See the code |
-| `False` | `CredentialsNotAnswered` | `DANN-61017` | See the code |
-| `False` | `SecretUnreadable` | `DANN-61007` | See the code |
-| `False` | `TokenRefused` | `DANN-61008` | See the code |
-| `False` | `ObjectNotApplied` | `DANN-61009` | See the code |
-| `False` | `TaskWithoutSchedule` | `DANN-61010` | See the code |
-| `False` | `KeySweepFailed` | `DANN-61011` | See the code; delete the Job to run it again |
-| `False` | `InstallationStatusUnreadable` | `DANN-61012` | See the code |
-| `False` | `MigrationsNotRun` | `DANN-61016` | See the code |
-| `False` | `MigrationsFailed` | `DANN-61013` | See the code |
+| `False` | `SetupFailed` | `DANN-61004` | The code's entry on the page |
+| `False` | `NoIdentity` | `DANN-61005` | The code's entry on the page |
+| `False` | `CredentialsNotKept` | `DANN-61006` | The code's entry on the page |
+| `False` | `CredentialsNotAnswered` | `DANN-61017` | The code's entry on the page |
+| `False` | `SecretUnreadable` | `DANN-61007` | The code's entry on the page |
+| `False` | `TokenRefused` | `DANN-61008` | The code's entry on the page |
+| `False` | `ObjectNotApplied` | `DANN-61009` | The code's entry on the page |
+| `False` | `TaskWithoutSchedule` | `DANN-61010` | The code's entry on the page |
+| `False` | `KeySweepFailed` | `DANN-61011` | The code's entry on the page; then delete the Job `<resource name>-refresh-keys-first` to run it again |
+| `False` | `InstallationStatusUnreadable` | `DANN-61012` | The code's entry on the page |
+| `False` | `MigrationsNotRun` | `DANN-61016` | The code's entry on the page |
+| `False` | `MigrationsFailed` | `DANN-61013` | The code's entry on the page |
 
 ### `Available`
 
@@ -44,7 +44,7 @@ The console's installation status (`/actuator/health/installation`), as the cons
 | Status | Reason | Meaning | Do |
 | :--- | :--- | :--- | :--- |
 | `False` | `InstallationUp` | Every contributor is `UP` | Nothing |
-| `True` | `SchemaOutOfService` | Changesets are pending, or no schema exists yet | Run the pending migrations from the console |
+| `True` | `SchemaOutOfService` | Migrations are pending, or no schema exists yet | Run the pending migrations from the console |
 | `True` | `LicenseDown` | A licence is present and not valid, so the Free default applies | The `dann-licensing` skill |
 | `True` | `WorkerTasksDown` | A worker task's last run failed; the message names it | Read that CronJob's last Job log; the `dann-worker-tasks` skill |
 | `True` | `BreakGlassDown` | Break glass is armed | Remove `breakGlassKey` from the resource once it has served |
@@ -61,30 +61,11 @@ The reason names the first contributor that is not up; the message names every o
 
 ## Error codes (`DANN-610xx`)
 
-Logged by the controller. The ones that stop a pass are also the `Progressing` reason.
-
-| Code | Name | What happened | What to do |
-| :--- | :--- | :--- | :--- |
-| `DANN-61001` | `WATCH_FAILED` | Listing or watching `Dann` resources failed; it tries again after a pause | Check the Role grants `list` and `watch` on `danns`, and that the API server is reachable |
-| `DANN-61002` | `MALFORMED_RESOURCE` | A `Dann` resource could not be read, and was skipped | Correct the resource the log names |
-| `DANN-61003` | `CHANGE_NOT_HANDLED` | Handling one change failed; the next is handled | Read the logged cause; the change is handled again on the next pass |
-| `DANN-61004` | `SETUP_FAILED` | First setup did not complete; it is tried again | Read the logged cause and fix it; setup resumes by itself |
-| `DANN-61005` | `NO_IDENTITY` | The installation is set up and the resource references no Instance Application | Reference one in `spec.instanceApplication` |
-| `DANN-61006` | `CREDENTIALS_NOT_KEPT` | First setup created the controller's Instance Application, but its Secret could not be written; the secret is lost | Let the controller create Secrets; issue the application a new secret in the console and store it in `<resource name>-instance-application` |
-| `DANN-61007` | `SECRET_UNREADABLE` | A Secret the resource references, or a key in it, is missing | Create the Secret and key the resource names, in its namespace |
-| `DANN-61008` | `TOKEN_REFUSED` | The console issued no token for the controller's credentials | Check the Secret holds the Instance Application's current credentials and the console runs |
-| `DANN-61009` | `OBJECT_NOT_APPLIED` | The API server refused to create, change or remove an object | Read the refusal in the log; usually a verb missing from the Role, or an invalid object |
-| `DANN-61010` | `TASK_WITHOUT_SCHEDULE` | An enabled worker task has an empty schedule; the rest is kept | Give it a schedule, or disable it |
-| `DANN-61011` | `KEY_SWEEP_FAILED` | The first `refresh-keys` run failed; nothing after it rolls | Read the Job's log, fix the cause, delete `<resource name>-refresh-keys-first` |
-| `DANN-61012` | `INSTALLATION_STATUS_UNREADABLE` | The console's installation status could not be read | Check the console runs and is reachable from the controller |
-| `DANN-61013` | `MIGRATIONS_FAILED` | Migrations ran and failed or left the schema not current; the rest is not rolled | Read the migration failure in the console's log and the database state; fix it |
-| `DANN-61014` | `STATUS_NOT_WRITTEN` | A resource's status could not be written | Grant `patch` on `danns/status` |
-| `DANN-61015` | `VERSION_UNREADABLE` | The console's version could not be read from `/actuator/info`; the last one stays | Check the console runs and `/actuator/info` is reachable from the controller |
-| `DANN-61016` | `MIGRATIONS_NOT_RUN` | The console refused to run the migrations, or could not be reached; the rest is not rolled | On `401`/`403`, grant the Instance Application `run-migration`; otherwise check the console runs |
-| `DANN-61017` | `CREDENTIALS_NOT_ANSWERED` | First setup completed without a `client_id` or `client_secret`; setup cannot run again | Issue the Instance Application labelled `dann-controller` a new secret, and keep `client_id` and `client_secret` in `<resource name>-instance-application` |
-
-Codes a created service logs (for example `DANN-70007` for a component without its licence, `DANN-70008` for a build
-newer than the licence's year) are the `dann-troubleshooting` skill's.
+Logged by the controller; the ones that stop a pass are also the `Progressing` reason. Every code, with its meaning
+and what to do: <https://dann.se/docs/error-codes#dann-controller>; one code at
+`https://dann.se/docs/error-codes#dann-<number>`. A code a created service logs (for example `DANN-70007` for a
+component without its licence, `DANN-70008` for a build newer than the licence's year) is on the same page; symptoms
+are in the `dann-troubleshooting` skill.
 
 ## Symptoms and causes
 
@@ -97,7 +78,7 @@ newer than the licence's year) are the `dann-troubleshooting` skill's.
 | `KeySweepFailed` | The first `refresh-keys` run failed | Fix the cause in the Job's log, then delete the Job |
 | Stuck at `MigrationsPending` | `migrations: manual` | Run the pending migrations from the console |
 | Upgrade halted at `MigrationsNotRun` | The Instance Application lacks `run-migration`, or the console is unreachable | Grant `run-migration`, or run them yourself and leave `manual` |
-| Upgrade halted at `MigrationsFailed` | A changeset failed | The console's log and the database; restore from backup if needed |
+| Upgrade halted at `MigrationsFailed` | A migration failed | The console's log and the database; restore from backup if needed |
 | `RUNNING` behind `VERSION` | The upgrade has not passed the schema step yet | The `Progressing` reason |
 | `NoIdentity` on a set-up installation | No `spec.instanceApplication` and no `<resource name>-instance-application` | Register an Instance Application and reference it |
 | `TokenRefused` | The credentials in the Secret are not the application's current ones, or the console is not running | Issue a new secret in the console and update the Secret |

@@ -1,6 +1,6 @@
-# DANN OIDC proxy: reference (`2027.0.x`)
+# DANN OIDC proxy: reference (`2027.1.x`)
 
-The codes are in [reference-codes.md](./reference-codes.md).
+The codes are on <https://dann.se/docs/error-codes#dann-oidc-proxy>.
 
 ## Environment
 
@@ -64,17 +64,23 @@ The proxy starts while Redis is still starting. Redis not answering makes reques
 
 ### Resilience
 
-A breaker guards calls to the application, and a rate limiter every proxied request, one of each per replica.
+A breaker guards calls to the application, another those to `dann-access`, and a rate limiter every proxied request,
+one of each per replica. The breaker settings hold for both breakers.
 
 | Variable | Default | Meaning |
 | :--- | :--- | :--- |
-| `DANN_OIDC_PROXY_RESILIENCE_CIRCUIT_BREAKER_FAILURES` | `5` | Calls in a row that get no answer and open the breaker; an error the application answers does not count |
-| `DANN_OIDC_PROXY_RESILIENCE_CIRCUIT_BREAKER_OPEN_FOR` | `30s` | How long an open breaker answers `503` with `Retry-After` |
-| `DANN_OIDC_PROXY_RESILIENCE_RATE_LIMITER_LIMIT_FOR_PERIOD` | `500` | Requests admitted each period |
-| `DANN_OIDC_PROXY_RESILIENCE_RATE_LIMITER_LIMIT_REFRESH_PERIOD` | `1s` | The period |
-| `DANN_OIDC_PROXY_RESILIENCE_RATE_LIMITER_TIMEOUT_DURATION` | `0ms` | How long a request over the limit waits; `0ms` refuses at once with `429` |
+| `DANN_OIDC_PROXY_UPSTREAM_CIRCUIT_BREAKER_FAILURES` | `5` | Calls in a row that get no answer and open the breaker; an error the application answers does not count, a `5xx` from `dann-access` does. Deprecated name: `DANN_OIDC_PROXY_RESILIENCE_CIRCUIT_BREAKER_FAILURES` |
+| `DANN_OIDC_PROXY_UPSTREAM_CIRCUIT_BREAKER_OPEN_FOR` | `30s` | How long an open breaker answers `503`, the application's with `Retry-After`. Deprecated name: `DANN_OIDC_PROXY_RESILIENCE_CIRCUIT_BREAKER_OPEN_FOR` |
+| `DANN_UPSTREAM_CONNECTIONS` | `921`, all but a tenth of `DANN_SERVER_MAX_CONNECTIONS` | The most connections in use to the application, and to `dann-access`; open WebSocket streams are not counted. A request beyond it is answered `503`, and `DANN-69057` is logged once |
+| `DANN_OIDC_PROXY_UPSTREAM_CONNECT_TIMEOUT` | `5s` | How long a connection to the application may take to open |
+| `DANN_OIDC_PROXY_UPSTREAM_RESPONSE_TIMEOUT` | `60s` | How long the head of the application's answer may take once the request is sent; one not in time is `502` with `DANN-69033`, a failure the breaker counts |
+| `DANN_OIDC_PROXY_UPSTREAM_BODY_TIMEOUT` | `60s` | How long a body, the client's or the application's answer, may stall; a stalled client is answered `408` with `DANN-69049` |
+| `DANN_OIDC_PROXY_UPSTREAM_RATE_LIMIT` | `500` | Requests admitted each period. Deprecated name: `DANN_OIDC_PROXY_RESILIENCE_RATE_LIMITER_LIMIT_FOR_PERIOD` |
+| `DANN_OIDC_PROXY_UPSTREAM_RATE_LIMIT_PERIOD` | `1s` | The period. Deprecated name: `DANN_OIDC_PROXY_RESILIENCE_RATE_LIMITER_LIMIT_REFRESH_PERIOD` |
+| `DANN_OIDC_PROXY_UPSTREAM_RATE_LIMIT_WAIT` | `0ms` | How long a request over the limit waits; `0ms` refuses at once with `429`. Deprecated name: `DANN_OIDC_PROXY_RESILIENCE_RATE_LIMITER_TIMEOUT_DURATION` |
 
-Every value but the timeout must be greater than zero.
+Every value but `DANN_OIDC_PROXY_UPSTREAM_RATE_LIMIT_WAIT` must be greater than zero. A deprecated name that is set is
+read while its setting is unset, and the start logs `DANN-69056` naming both.
 
 ### Shared names
 
@@ -82,11 +88,12 @@ Every value but the timeout must be greater than zero.
 | :--- | :--- | :--- |
 | `DANN_SERVER_ADDRESS` | `0.0.0.0` | The main listener's IP address |
 | `DANN_SERVER_PORT` | `8080` | The main listener's port |
-| `DANN_SERVER_MAX_CONNECTIONS` | `1024` | Most connections held open at once |
+| `DANN_SERVER_MAX_CONNECTIONS` | `1024`, fewer under a memory limit | Most connections held open at once |
 | `DANN_SERVER_IDLE_TIMEOUT` | `75s` | How long a connection waits for its next request |
 | `DANN_MANAGEMENT_PORT` | none: probes on the main port only, no metrics | The management listener's port, such as `8081` |
 | `DANN_MANAGEMENT_ADDRESS` | `DANN_SERVER_ADDRESS` | Its IP address; read only with the port |
 | `DANN_PROCESSORS` | every processor the container gives | Processors the proxy sizes itself by, at least `1` |
+| `DANN_MEMORY_LIMIT` | the container's memory limit | Memory the proxy keeps within: `256MB`, `1GB` or a number of bytes (`256Mi` is not accepted). Set it where the platform does not show the container its limit |
 | `DANN_OUTBOUND_TLS_CA_CERTIFICATES` | the image's CA bundle | A PEM file of CA certificates for every connection that names none of its own |
 | `DANN_SECURITY_MONITORING_TOKEN` | none: metrics answered to no one | The bearer token a scraper sends |
 
@@ -137,7 +144,7 @@ The proxy is the application user of one system in the realm its issuer names.
 | Application user | `logout` | `true` (`PUT …/protected-systems/application-users/logout`) |
 
 The realm's grants decide who reaches the system; the proxy adds no rule of its own. Back-channel logout is delivered
-by `dann-events`, which must be running, to an `http` or `https` address the delivery can reach.
+by `dann-events`, which must be running with events on, to an `http` or `https` address the delivery can reach.
 
 ## The proxy's own paths
 
@@ -166,7 +173,7 @@ Another path under `/.dann-oidc-proxy/` is `404` with `DANN-69038`; a method a p
 - Claim headers from `DANN_OIDC_PROXY_CLAIM_HEADERS` are sent in every mode; a claim that is not a string is sent as its
   JSON text, and an absent one sends no header.
 - A client's own copy of the identity header, a claim header or `X-Forwarded-*`/`Forwarded` never reaches the
-  application. A name matches in any letter case and with `_` for `-`.
+  application.
 - The proxy sets `X-Forwarded-For` (the hop that connected), `X-Forwarded-Host` (the public URL's host) and
   `X-Forwarded-Proto` (the public URL's scheme), and appends `Via`.
 - The application receives its own address in `Host`, and never the proxy's cookies.
@@ -225,8 +232,8 @@ probe command exits `0` on `200` within two seconds, else `1` with `DANN-69005`.
 | `dann_oidc_proxy_sign_ins_total` | Completed sign-ins |
 | `dann_oidc_proxy_logouts_total` | Sessions ended through logout or front-channel logout |
 | `dann_oidc_proxy_rate_limiter_refused_total` | Requests answered `429` |
-| `dann_oidc_proxy_circuit_breaker_state` | `1` for the breaker's state (`closed`, `open`, `half_open`) |
-| `dann_oidc_proxy_circuit_breaker_opened_total` | Times the breaker opened |
+| `dann_oidc_proxy_circuit_breaker_state` | `1` for the state of the application's breaker (`closed`, `open`, `half_open`) |
+| `dann_oidc_proxy_circuit_breaker_opened_total` | Times the application's breaker opened |
 | `dann_oidc_proxy_connections_active` | Open connections on the main listener |
 | `dann_oidc_proxy_audit_queued` | Audit entries waiting to be written |
 | `process_*` | CPU time, start time, uptime, open files, resident memory |

@@ -5,12 +5,12 @@ description: 'Find, install and verify a DANN licence: the tier and add-ons an i
 
 # DANN licensing
 
-Applies to DANN `2027.0.x`. Confirm the version of the service you are about to touch and stop if it is outside that
-range:
+Applies to DANN `2027.1.x`. Confirm the version of the service you are about to touch and stop if it is outside
+`2027.1.x`; for a `2027.0.x` service use this plugin's release `2027.0.0`:
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://<service>:8080/actuator/info
-# → build.version, e.g. "2027.0.0". A one-shot dann-worker run serves nothing: its version is the image tag.
+# → build.version, e.g. "2027.1.0". A one-shot dann-worker run serves nothing: its version is the image tag.
 ```
 
 [reference.md](./reference.md) holds the full tier and add-on tables, every field of `/actuator/license`, the
@@ -42,21 +42,22 @@ upsell.
 
 ## Traps
 
-1. **No licence is the Free tier, not permissive.** No key, a blank one, or one that is not valid gives
-   the Free tier: `client_credentials` and RS256 only. Nothing crashes; people cannot sign in. It never
+1. **No licence is the Free tier, not permissive.** No key, a blank one, or an invalid, tampered, expired or revoked one runs
+   as the Free tier: `client_credentials` and RS256 only. Nothing crashes; people cannot sign in. It never
    escalates.
-2. **Changing a licence needs a restart.** There is no install endpoint.
-3. **A licence covers one release year and every earlier one**, and never expires. A build newer than its year
+2. **Changing a licence needs a restart.** There is no install endpoint, and a new key is read only at start.
+3. **A licence covers one release year and every earlier one.** A build newer than its year
    refuses to start with `DANN-70008`; a rolling update leaves the old instances serving. Install the new year's
-   licence first, then move the image.
-4. **A licence this build does not accept** is refused with `DANN-70010` and the Free tier applies:
-   upgrade to a newer release, or ask for a licence for this build.
+   licence first, then move the image. A paid licence has no end date. A trial licence (Business Advanced, one month)
+   has one: past it every service runs as the Free tier, without a restart (`DANN-70011`).
+4. **A licence this build cannot use** is refused with `DANN-70010` and the Free default runs: upgrade to the release
+   the licence was issued for, or ask for a licence for this build.
 5. **JWKS and OAuth AS metadata are never gated**; only `/.well-known/openid-configuration` needs OpenID. Their being
    reachable says nothing about the tier.
 6. **"Won't start" and "refused" are different shapes.** `dann-gateway` (Business Advanced),
    `dann-bankid-authentication` (eID), `dann-ldap-authentication` (Basic) and any service with
-   `DANN_ENCRYPT_MODE=STRICT` (Business Advanced, `DANN-90002`) refuse to start. `dann-rules` starts on any licence
-   and opens its Envoy check port only if its licence has the Envoy check. Everything else starts and refuses the act.
+   `DANN_ENCRYPT_MODE=STRICT` (Business Advanced, `DANN-90002`) refuse to start. So does `dann-rules` (Business
+   Advanced); it opens its Envoy check port only if its licence has the Envoy check. Everything else starts and refuses the act.
 7. **To a client or person an unlicensed feature does not exist**: a path answers `404`, an act as the standard refuses
    the unsupported (`openid` without OpenID is `invalid_scope`). Only the operator gets `403`; the operator log names
    `DANN-70007` and the flag.
@@ -74,7 +75,10 @@ curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://access:80
 
 Read `source` (`FILE`, `ENV`, `DEFAULT`: is the mounted secret picked up?), then `licenseStatus` and `effective`
 (`false` means Free flags whatever the licence claims), then `releaseYear` against the image tag, then the flags.
-⚠️ `source: FILE` with `effective: true` and only Free flags is an unreadable blob: ask for the licence again.
+⚠️ `source: FILE` with only Free flags where a paid licence was expected: the licence could not be used. Ask for the
+licence again.
+
+From the command line: `dann licence show` (`dann-command-line` skill).
 
 **Default action:** run the info and licence curls. If `effective` is `false` or `source` is `DEFAULT` when a paid
 licence was expected, report that before changing anything.
@@ -88,13 +92,12 @@ licence was expected, report that before changing anything.
 
 The file wins when present and non-blank; whitespace is stripped. Prefer it: it keeps the blob out of the process
 environment. The licence is a base64 blob issued on purchase; you do not mint it. Give every service the same licence.
-`dann-access`, `dann-gateway` and the two connectors run as uid and gid `65532`: the file must be readable by that
-user.
+Every service runs as uid and gid `65532`: the file must be readable by that user.
 
 ```yaml
 services:
   access:
-    image: dannsoft/dann-access:2027.0.0
+    image: dannsoft/dann-access:2027.1.0
     secrets:
       - dann-license-key            # mounts at /run/secrets/dann-license-key
 secrets:

@@ -1,4 +1,4 @@
-# DANN Events and the webhook e-mail relay: reference (`2027.0.x`)
+# DANN Events and the webhook e-mail relay: reference (`2027.1.x`)
 
 The relay's answers, the error codes and the symptom tables are in
 [reference-troubleshooting.md](./reference-troubleshooting.md).
@@ -26,14 +26,14 @@ It also needs the common settings:
   `DANN_DATABASE_STATEMENT_TIMEOUT` `30s`;
 - the same encryption settings as every other service: `DANN_ENCRYPT_KEY` or `DANN_ENCRYPT_KEY_FILE`, and
   `DANN_ENCRYPT_MODE`;
-- `DANN_INSTANCE_ISSUER`, the same value as on the console;
 - `DANN_SECURITY_MONITORING_TOKEN`, the licence file at `/run/secrets/dann-license-key` (or `DANN_LICENSE_KEY_FILE`
   / `DANN_LICENSE_KEY`), and the audit master key (`DANN_AUDIT_MASTER_KEY_FILE` / `DANN_AUDIT_MASTER_KEY`);
-- optionally TLS on its port (`DANN_SERVER_TLS_CERTIFICATE`, `DANN_SERVER_TLS_PRIVATE_KEY`), `DANN_SERVER_IDLE_TIMEOUT`
-  (`75s`), `DANN_PROCESSORS`, `DANN_VM_OPTIONS`, logging (`DANN_LOGGING_*`) and OpenTelemetry
+- optionally `DANN_OUTBOUND_TLS_CA_CERTIFICATES` (a PEM file of the certificates a receiver's TLS is verified against,
+  in place of the image's CA bundle), TLS on its port (`DANN_SERVER_TLS_CERTIFICATE`, `DANN_SERVER_TLS_PRIVATE_KEY`),
+  `DANN_SERVER_IDLE_TIMEOUT` (`75s`), `DANN_PROCESSORS`, `DANN_MEMORY_LIMIT`, logging (`DANN_LOGGING_*`) and OpenTelemetry
   (`DANN_OBSERVABILITY_OTLP_METRICS_ENABLED`, `DANN_TRACING_SAMPLING_PROBABILITY`, `DANN_OTLP_*`).
 
-`dann-events` has no setting for the certificates a receiver's TLS is verified against: it uses the image's own.
+A receiver's TLS is verified against the image's CA bundle unless `DANN_OUTBOUND_TLS_CA_CERTIFICATES` names another.
 
 ```bash
 docker run \
@@ -42,13 +42,12 @@ docker run \
   -e DANN_ENCRYPT_KEY="$DANN_ENCRYPT_KEY" \
   -e DANN_SECURITY_MONITORING_TOKEN="$DANN_SECURITY_MONITORING_TOKEN" \
   -v "$PWD/secrets/dann-license-key:/run/secrets/dann-license-key:ro" \
-  dannsoft/dann-events:2027.0.0
+  dannsoft/dann-events:2027.1.0
 ```
 
 ## The relay: environment
 
-A list is comma-separated, or one variable per element (`DANN_RELAY_ADDRESSES_0_`, `DANN_RELAY_ADDRESSES_1_`). A
-duration is `5s` or `PT5S`. A name under `DANN_RELAY_` that the relay does not read stops its start.
+A list is comma-separated. A duration is `5s` or `PT5S`. A name under `DANN_RELAY_` that the relay does not read stops its start.
 
 | Variable | Default | Meaning |
 | :--- | :--- | :--- |
@@ -61,16 +60,19 @@ duration is `5s` or `PT5S`. A name under `DANN_RELAY_` that the relay does not r
 | `DANN_RELAY_MAIL_SENDER` | none: the relay does not start | The plain address mail is sent from, and bounces go to, such as `no-reply@example.com` |
 | `DANN_RELAY_MAIL_CLEAR_TEXT_HOSTS` | none | Hosts besides a loopback address that `none` may be used for |
 | `DANN_RELAY_MAIL_CONNECT_TIMEOUT` | `PT2S` | How long the mail server has to accept a connection |
-| `DANN_RELAY_MAIL_RESPONSE_TIMEOUT` | `PT5S` | How long the mail server has to answer each command |
-| `DANN_RELAY_MAIL_TRIES` | `3` | Connections tried before the mail server counts as unreachable. At least 1 |
-| `DANN_RELAY_MAIL_PAUSE_BETWEEN_TRIES` | `PT0.25S` | The wait before the next try |
+| `DANN_RELAY_MAIL_RESPONSE_TIMEOUT` | `PT5S` | How long the mail server has to answer each command, the end of the mail included |
+| `DANN_RELAY_MAIL_ATTEMPTS` | `20` | The most tries of one mail, about an hour with the default pause. At least 1. Deprecated name: `DANN_RELAY_MAIL_TRIES` |
+| `DANN_RELAY_MAIL_PAUSE_BETWEEN_ATTEMPTS` | `PT0.25S` | The first wait before a mail is tried again; it doubles each time, at most five minutes. Deprecated name: `DANN_RELAY_MAIL_PAUSE_BETWEEN_TRIES` |
+| `DANN_RELAY_RESPONSE_TIMEOUT` | `PT8S` | How long the relay has to check a delivery and write its mail before it answers. Keep it below `DANN_EVENTS_SEND_RESPONSE_TIMEOUT` |
+| `DANN_RELAY_MAX_WAITING_MAILS` | `10000` | The most mails the relay holds; a full relay answers `503`. At least 1 |
+| `DANN_RELAY_MAIL_LIFETIME` | `PT1H` | How long a mail without an expiry is tried |
+| `DANN_RELAY_MAIL_MAX_CONNECTIONS` | `4` | How many mails are handed over at once. At least 1 |
 
-Keep the tries, their connect timeouts and the pauses together below `DANN_EVENTS_SEND_RESPONSE_TIMEOUT`; the defaults
-take at most 6.5 seconds, against `dann-events`' 10.
+The relay answers `202` once it holds the mail, then tries it until the code or link expires, or for `DANN_RELAY_MAIL_LIFETIME`. What happens after shows in the relay's metrics and log, not in the delivery log.
 
 It also reads `DANN_SECURITY_MONITORING_TOKEN`, TLS on its port (`DANN_SERVER_TLS_CERTIFICATE`,
 `DANN_SERVER_TLS_PRIVATE_KEY`: a file, `file:` and a path, or the PEM text; the key unencrypted), the audit master key,
-`DANN_SERVER_IDLE_TIMEOUT`, `DANN_PROCESSORS`, `DANN_VM_OPTIONS`, logging and OpenTelemetry. It needs no database, no
+`DANN_SERVER_IDLE_TIMEOUT`, `DANN_PROCESSORS`, logging and OpenTelemetry. It needs no database, no
 encryption key and no licence.
 
 ```bash
@@ -82,7 +84,7 @@ docker run \
   -e DANN_SERVER_TLS_CERTIFICATE=file:/run/secrets/relay.crt \
   -e DANN_SERVER_TLS_PRIVATE_KEY=file:/run/secrets/relay.key \
   -e DANN_SECURITY_MONITORING_TOKEN="$DANN_SECURITY_MONITORING_TOKEN" \
-  dannsoft/dann-webhook-email-relay:2027.0.0
+  dannsoft/dann-webhook-email-relay:2027.1.0
 ```
 
 ## Health and the actuator
@@ -90,13 +92,13 @@ docker run \
 | Path | `dann-events` | The relay | Token |
 | :--- | :--- | :--- | :--- |
 | `/actuator/health/liveness`, `/actuator/health/readiness` | yes | yes | open, for the platform's probes |
-| `/actuator/health`, `/actuator/info`, `/actuator/metrics`, `/actuator/prometheus` | yes | yes | monitoring token |
-| `/actuator/encryptionkeys` | yes | no | monitoring token |
+| `/actuator/health`, `/actuator/info`, `/actuator/metrics`, `/actuator/prometheus`, `/actuator/license` | yes | yes | monitoring token |
+| `/actuator/encryptionkeys` | yes | yes, an empty list: it holds no encryption key | monitoring token |
 | `POST /webhook` | no | yes | none: the message's signature is its proof |
 
 Both serve on `8080`. `dann-events` has no API: any path outside the actuator is refused. The relay answers `401` to
 any path but `/webhook` and the actuator. A request `dann-events` refuses at its actuator is audited, under the Audit
-add-on. Neither serves `/actuator/license`.
+add-on. `/actuator/license` on either shows the licence that service was given; the relay runs without one.
 
 ## The event kinds
 
@@ -153,7 +155,7 @@ log can read them until the event is purged.
 | `DELIVERED` | The receiver answered `2xx` | no |
 | `NOT_DELIVERED` | Any other status, a redirect included | no: fix the receiver, then redeliver |
 | `UNKNOWN` | No connection, or no status within `DANN_EVENTS_SEND_RESPONSE_TIMEOUT` | yes, the same message, up to `DANN_EVENTS_SEND_ATTEMPTS` attempts |
-| settled unsent, no attempt | The subscription or system is gone, the system has no back-channel logout address, the address is not `https` (`DANN-65005`), or it is an address DANN never sends to (`DANN-65004`) | no |
+| settled unsent, no attempt | The subscription or system is gone, the system has no back-channel logout address, the address is not `https` (`DANN-65005`), or the address is one deliveries are not sent to (`DANN-65004`) | no |
 
 The receiver's answer body is kept as the attempt's detail, up to 2,000 characters. A `dann-events` replica that stops
 while sending a delivery delays it by up to 50 seconds with the default timeouts; another replica then sends the same

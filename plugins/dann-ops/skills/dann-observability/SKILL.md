@@ -5,14 +5,16 @@ description: 'Turn on and wire DANN telemetry: OTLP metrics, traces and logs exp
 
 # DANN observability
 
-Applies to DANN `2027.0.x`. Every service emits OpenTelemetry metrics, traces and logs over OTLP and serves a
-Prometheus scrape endpoint. OTLP export is **off by default**. Confirm the version of the service you configure:
+Applies to DANN `2027.1.x`. Every service emits OpenTelemetry metrics, traces and logs over OTLP and serves a
+Prometheus scrape endpoint. OTLP export is **off by default**, and every switch is a `DANN_*`
+name. Confirm the version of the service you configure, and stop if it is outside `2027.1.x`; for a `2027.0.x` service
+use this plugin's release `2027.0.0`:
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://<service>:8080/actuator/info   # build.version
 ```
 
-[reference.md](./reference.md) holds every export setting with its default, the switches that look right but do
+[reference.md](./reference.md) holds every export setting with its default, the switch that looks right but does
 nothing, the actuator endpoints per service, a Prometheus scrape config, metrics worth a dashboard, and the appender
 and log file settings.
 
@@ -20,8 +22,8 @@ and log file settings.
 
 Metrics, traces, logs, Prometheus and the installation status are not gated on any tier. **Audit entries need the
 Audit add-on** (or Business Advanced): without it no service writes one, whatever the appenders say. Check
-`/actuator/license` for `writeAudit: true`; if it is `false` and the operator wants an audit trail, say so and name the
-Audit add-on (the `dann-licensing` skill). The wiring can be prepared now; entries appear once the licence is installed
+that the licence has the Audit add-on (the `dann-licensing` skill); if it has not and the operator wants an audit
+trail, say so and name the add-on. The wiring can be prepared now; entries appear once the licence is installed
 and the services restarted. The audit master key is never gated.
 
 ## Traps
@@ -29,7 +31,7 @@ and the services restarted. The audit master key is never gated.
 1. **The switches**: metrics `DANN_OBSERVABILITY_OTLP_METRICS_ENABLED=true`; traces
    `DANN_TRACING_SAMPLING_PROBABILITY` above `0.0`; logs `otel` in an appender list. There is no master switch. Every
    service reads the same names at startup: a change needs a restart.
-2. **A name a service does not read stops its start**, naming it. Never blank an endpoint to turn export off.
+2. **A blank endpoint is not an off switch.** Leave the endpoints set and switch the signal off instead.
 3. **An empty collector on a fresh installation is expected.** Endpoints default to `localhost:4318`, which inside a
    container is nothing: point each at a reachable collector.
 4. **Metrics, traces and logs are independent** (separate switches and endpoints); Prometheus pull is independent of
@@ -64,7 +66,7 @@ a request whose caller sampled it is sampled too.
 
 Scrape `/actuator/prometheus` on each service's `8080` with the monitoring token. The worker serves it only as the
 `schedule` daemon; a one-shot worker run and `dann-controller` serve nothing, so their telemetry leaves only by OTLP.
-`dann-oidc-proxy` pushes no metrics: scrape it.
+`dann-oidc-proxy` pushes no metrics and serves the scrape only on `DANN_MANAGEMENT_PORT`: set it, and scrape that port.
 
 Alert on `GET /actuator/health/installation` on the console (monitoring token): `schema` (pending migrations),
 `license` (a licence present and not valid), `breakGlass` (armed), `workerTasks` (one child per task, `DOWN` when its
@@ -79,15 +81,16 @@ comma-separated list of `console-plain` (default), `console-otel`, `file-plain`,
   need: audit entries carry personal data on purpose; application logs carry none.
 - **Access and audit lines are never dropped**: a slow appender slows requests. Application lines are dropped only
   when their queue is full, counted by `dann.logging.dropped`.
-- Do not run application logs at `DEBUG` in production.
 
 ## Default action
 
 - **No telemetry in the collector**: (1) the trap-1 switch for that signal set? (2) its endpoint set and reachable from
-  the container? (3) does the service start, or does its log name a refused variable?
+  the container? (3) does the service start, or does its log name a variable it refuses?
 - **Prometheus scrape `401`**: the scrape needs the monitoring token.
-- **Audit entries missing**: `writeAudit` in `/actuator/license`, then `DANN_AUDIT_ENABLED`, then the audit appender
+- **Audit entries missing**: the Audit add-on in the licence (`dann-licensing` skill), then `DANN_AUDIT_ENABLED`, then the audit appender
   list.
 - **Audit fields missing**: a plain appender (trap 6).
+
+What a metric says about CPU, memory, replicas or the connection pool: the `dann-sizing` skill.
 
 These checks are read-only; changing a variable needs a restart.

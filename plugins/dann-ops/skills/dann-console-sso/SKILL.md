@@ -5,9 +5,10 @@ description: 'Delegate DANN console admin sign-in to an external OIDC provider (
 
 # DANN console admin SSO
 
-Applies to DANN `2027.0.x`. The console can delegate **admin** sign-in to any OIDC provider, discovered from
-`DANN_SECURITY_OAUTH2_ISSUER_URI`; provider differences are three claim-name settings. This is admin sign-in only,
-unrelated to how a realm's people sign in. Confirm the console version, and stop if it is outside `2027.0.x`:
+Applies to DANN `2027.1.x`. The console can delegate **admin** sign-in to any OIDC
+provider, discovered from `DANN_SECURITY_OAUTH2_ISSUER_URI`; provider differences are three claim-name settings. This is
+admin sign-in only, unrelated to how a realm's people sign in. Confirm the console version, and stop if it is outside
+`2027.1.x`; for a `2027.0.x` service use this plugin's release `2027.0.0`:
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://console:8080/actuator/info   # build.version
@@ -71,7 +72,13 @@ with the redirect URI above. Settings are read at start-up: change them and rest
    **Or through the API** with the admin session (`dann-realm-provisioning` skill): `POST /api/admin/oidc-role-mappings`
    `{ claim_name, claim_value, realm_id, operations }`. Needs `configure-admin-source-mapping`, plus
    `grant-permission` when it names operations. An unknown operation is dropped and logged, never refused;
-   `GET /api/admin/operations` lists the names.
+   `GET /api/admin/operations` lists the names, as `dann operation list` does. With `dann` (`dann-command-line`
+   skill):
+
+   ```bash
+   dann admin-source-mapping create --claim-name groups --claim-value dann-admins --dann-wide \
+     --operation create-realm --operation view-admin --operation grant-permission
+   ```
 3. A provider with no group claim (Google by default): map on a claim it emits (`email`, `hd`), or provision the admin
    locally and use SSO for authentication only.
 4. A console with **no local admin**: a deployment mapping must admit someone holding `grant-permission`.

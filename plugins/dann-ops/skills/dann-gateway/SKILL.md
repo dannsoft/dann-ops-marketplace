@@ -7,7 +7,8 @@ description: 'Run dann-gateway, the proxy for callers that already carry an acce
 
 `dann-gateway` (image `dannsoft/dann-gateway`, port `8080`) is the security proxy in front of protected systems: every
 proxied request, HTTP and WebSocket, must carry a valid access token before anything downstream is called. This skill
-covers DANN `2027.0.x`; stop and say so if `build.version` is outside it:
+covers DANN `2027.1.x`; stop and say so if `build.version` is outside `2027.1.x`; for a `2027.0.x` service use this
+plugin's release `2027.0.0`:
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://gateway:8080/actuator/info   # build.version
@@ -19,7 +20,7 @@ answers itself, the route fields, what it does to a proxied request, header rule
 ## Licence
 
 The gateway needs **Business Advanced** (no add-on carries it). Without it, it **refuses to start** with `DANN-70007`
-(`FEATURE_NOT_LICENSED`), naming `GATEWAY`. Check on the gateway while it is up, or on `dann-access`:
+(`FEATURE_NOT_LICENSED`), naming the gateway. Check on the gateway while it is up, or on `dann-access`:
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://access:8080/actuator/license
@@ -62,7 +63,9 @@ restarted. Installing a licence: `dann-licensing`.
 1. Console **Gateway** (under system): choose the realm, set the **target URL**, choose the **system (audience)** from
    the realm's registered systems, and decide `propagate_errors` (off: a downstream error is answered `502`). By API:
    `POST /api/gateway/realms` with `{"realm_id", "url", "system_id", "propagate_errors"}`, needing
-   `configure-gateway-route` and `configure-gateway-header` in the realm. Confirm with the operator before saving.
+   `configure-gateway-route` and `configure-gateway-header` in the realm. With `dann`:
+   `dann gateway-route create --realm acme --resource-indicator <system> --target <url>` (`dann-command-line` skill),
+   and `dann gateway-header-rule` for header rules. Confirm with the operator before saving.
 2. It takes effect on the next request; no restart.
 3. Verify with a token the realm issued for that system, on the URL shape of the mode.
 
@@ -70,7 +73,8 @@ Headers the downstream needs (a fixed credential, a header to drop) are the real
 row of the Gateway screen; they need `configure-gateway-header`, reads included.
 
 A route `404`s: check a route exists for the realm, the URL shape matches `DANN_GATEWAY_MODE`, and (outside
-multi-realm) `DANN_GATEWAY_SINGLE_REALM_ID` names that realm. A `401`: the token is missing or not accepted for this route.
+multi-realm) `DANN_GATEWAY_SINGLE_REALM_ID` names that realm. A `401`: the token is missing or not accepted
+for this route.
 
 ## Tuning resilience
 

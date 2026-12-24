@@ -1,23 +1,25 @@
 ---
 name: dann-oidc-proxy
-description: 'Run dann-oidc-proxy, which signs people in through DANN in the browser in front of one web app with no sign-in of its own (token-carrying callers: dann-gateway). Covers registration, environment, identity headers, sessions, logout, DANN-69xxx codes. Use for: sign-in in front of my app, proxy will not start, sign-in fails, no X-Dann-Subject.'
+description: 'Run dann-oidc-proxy, which signs people in through DANN in the browser in front of one web app with no sign-in of its own (token-carrying callers: dann-gateway). Covers registration, environment, identity headers, sessions, logout, first steps for a DANN-69xxx code. Use for: sign-in in front of my app, proxy will not start, sign-in fails, no X-Dann-Subject.'
 ---
 
 # DANN OIDC proxy
 
 `dann-oidc-proxy` (image `dannsoft/dann-oidc-proxy`, port `8080`) is a reverse proxy in front of **one** web
 application. A browser reaching the application through it is signed in through the realm first, and the application
-receives who the person is on every request. This skill covers DANN `2027.0.x`. The proxy serves no `/actuator/info`;
-its version is its image tag. Stop and say so if the tag is outside `2027.0.x`:
+receives who the person is on every request. This skill covers DANN `2027.1.x`. The proxy serves no `/actuator/info`;
+its version is its image tag. Stop and say so if the tag is outside `2027.1.x`; for a `2027.0.x` service use this
+plugin's release `2027.0.0`:
 
 ```bash
-kubectl get pod <proxy pod> -o jsonpath='{.spec.containers[*].image}'   # dannsoft/dann-oidc-proxy:2027.0.x
+kubectl get pod <proxy pod> -o jsonpath='{.spec.containers[*].image}'   # dannsoft/dann-oidc-proxy:2027.1.x
 docker inspect --format '{{.Config.Image}}' <container>
 ```
 
 - [reference.md](./reference.md): every environment variable with its default, the registration fields, the proxy's
   own paths, what the application receives, probe and Prometheus examples, and the metrics.
-- [reference-codes.md](./reference-codes.md): every `DANN-69xxx` code with its status and what to do.
+- Every `DANN-69xxx` code, with its meaning and what to do: <https://dann.se/docs/error-codes#dann-oidc-proxy>; one
+  code at `https://dann.se/docs/error-codes#dann-<number>`.
 
 ## The proxy or the gateway
 
@@ -47,11 +49,12 @@ it (<https://www.dann.se/pricing>). Installing a licence: `dann-licensing`.
 3. **Set `DANN_OIDC_PROXY_COOKIE_KEY`, the same on every replica.** Without it each start makes a new key
    (`DANN-69003`): everyone signs in again after a restart, and replicas share no sessions.
 4. **An unread variable stops the start** with `DANN-69002`, naming it: a `DANN_OIDC_PROXY_*` name it does not read. `DANN_OIDC_PROXY_CONNECT_TIMEOUT` and
-   `DANN_OIDC_PROXY_RESPONSE_TIMEOUT` are `dann-access` settings, never the proxy's.
+   `DANN_OIDC_PROXY_RESPONSE_TIMEOUT` are the deprecated names of `dann-access`'s
+   `DANN_UPSTREAM_PROVIDER_CONNECT_TIMEOUT` and `DANN_UPSTREAM_PROVIDER_RESPONSE_TIMEOUT`, never the proxy's.
 5. **The issuer is compared exactly.** `DANN_OIDC_PROXY_ISSUER` is the realm's issuer as the realm states it, letter
    case and trailing slash included, `https`. A mismatch stops the start with `DANN-69011`.
-6. **Back-channel logout needs three things:** `DANN_OIDC_PROXY_SESSION_STORE=redis`, `dann-events` running, and the
-   system's back-channel logout URI pointing at the proxy. With sessions in the cookie, leave that URI off: a logout
+6. **Back-channel logout needs:** `DANN_OIDC_PROXY_SESSION_STORE=redis`, `dann-events` running, events on
+   (`dann-events` skill), and the system's back-channel logout URI pointing at the proxy. With sessions in the cookie, leave that URI off: a logout
    sent there is answered `400` with `DANN-69045`.
 7. **Turn on the application user's logout permission**, or the realm asks the person which presence to end instead
    of ending theirs at once.
@@ -84,6 +87,19 @@ session -X PUT "$R/protected-systems/application-users/logout?systemId=$SYSTEM&c
   -H 'Content-Type: application/json' -d '{"logout":true}'
 ```
 
+The same with `dann` (`dann-command-line` skill):
+
+```bash
+S=(--realm acme --resource-indicator "$PUBLIC/api")
+dann system create "${S[@]}" --name App --redirect-uri "$PUBLIC/.dann-oidc-proxy/callback" \
+  --response-type code --require-pkce on --post-logout-redirect-uri "$PUBLIC/" \
+  --front-channel-logout-uri "$PUBLIC/.dann-oidc-proxy/frontchannel-logout" --front-channel-logout-session on
+# With sessions in Redis, add: --back-channel-logout-uri "$PUBLIC/.dann-oidc-proxy/backchannel-logout"
+CLIENT=$(dann application-user create "${S[@]}" --json | jq -r .client_id)
+dann credential create-secret --realm acme --subject "$CLIENT" --label "app proxy" --secret-file app-proxy-secret
+dann application-user change "${S[@]}" --client-id "$CLIENT" --may-end-session on
+```
+
 The realm needs an enabled identity source, and the people who should reach the application need a grant to the
 system; without one the realm refuses them and the proxy shows `403` with `DANN-69017`. A `THIRD_PARTY` system (the
 default) may show a consent screen; `"party":"FIRST_PARTY"` never does.
@@ -99,7 +115,7 @@ docker run -p 8080:8080 \
   -e DANN_OIDC_PROXY_PUBLIC_URL=https://app.example.com \
   -e DANN_OIDC_PROXY_COOKIE_KEY=<output of: openssl rand -base64 32> \
   -e DANN_MANAGEMENT_PORT=8081 \
-  dannsoft/dann-oidc-proxy:2027.0.0
+  dannsoft/dann-oidc-proxy:2027.1.0
 ```
 
 Open the public URL and sign in; the application receives `X-Dann-Subject`. If the realm's discovery document or keys
@@ -136,8 +152,15 @@ more claims. The proxy removes any such header a client sent.
 
 - **Won't start:** read the one start line; it names the code and the variable, never the value (`DANN-69001`
   missing, `DANN-69002` unusable or unread, `DANN-69010`/`DANN-69011` issuer, `DANN-69004` port taken).
-- **Sign-in fails:** look up the page's code in [reference-codes.md](./reference-codes.md). `DANN-69016` is almost
-  always the client id, secret or redirect URI; `DANN-69017` the realm's refusal (read its audit trail).
+- **`403` at the callback:** `DANN-69016` is almost always the client id, secret or redirect URI; `DANN-69017` the
+  realm's refusal (read its audit trail, and grant the person the system); `DANN-69031` or `DANN-69032` the identity
+  claim absent or the email not verified.
+- **`401` for an API caller:** `DANN-69040`: the token is not one for the system, or `DANN_OIDC_PROXY_AUDIENCE` is
+  unset; `DANN-69030`: no session and not a browser navigation, so sign in in the browser first.
+- **`502` or `503`:** `DANN-69033` the application did not answer, `DANN-69034` it went unanswered repeatedly,
+  `DANN-69010` the realm's `dann-access` is not reachable, `DANN-69043` Redis, `DANN-69026` the audit trail stopped.
+- **Any other code** on the page or in the log: open `https://dann.se/docs/error-codes#dann-<number>` and do the
+  action it gives.
 - **The application sees nobody:** `DANN_OIDC_PROXY_IDENTITY` and the header name the application reads.
 - **Logout does not reach the application:** trap 6 and the front-channel same-site rule.
 

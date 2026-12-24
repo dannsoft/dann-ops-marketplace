@@ -5,11 +5,12 @@ description: 'Run DANN at-rest encryption: the free core tier (signing keys, cli
 
 # DANN field-level encryption (FLE)
 
-Applies to DANN `2027.0.x`. Covers the encryption key, encrypting personal data, zero-restart rotation, re-encryption
-with dann-worker, and a compromised key. A mishandled rotation locks a service out of its own ciphertext; a migration
-rewrites production data.
+Applies to DANN `2027.1.x`. Covers the encryption key, encrypting personal data, zero-restart rotation, re-encryption
+with dann-worker, and a compromised key. Follow the runbook for every rotation: a key removed too early leaves its
+values unreadable, and a migration rewrites production data.
 
-Confirm the version of the service you are about to touch; stop if it is outside `2027.0.x`:
+Confirm the version of the service you are about to touch; stop if it is outside `2027.1.x`; for a `2027.0.x` service
+use this plugin's release `2027.0.0`:
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://<service>:8080/actuator/info   # build.version
@@ -29,7 +30,7 @@ settings) and runbook D (breach, as commands).
 | Core | realm and installation private signing keys, client secrets, identity source secrets | none | not consulted |
 | Field-level encryption | profiles and custom attributes, a realm's default attributes, handles (usernames, e-mail addresses, phone numbers), events, erasure-request identifiers | Business Advanced | `DISABLED` / `LENIENT` / `STRICT` |
 
-Both need a key. `DISABLED` (the default) still encrypts the core tier.
+Key configured ⇒ encrypted; no key ⇒ plain text. `DISABLED` (the default) still encrypts the core tier.
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://access:8080/actuator/license
@@ -40,27 +41,27 @@ If `fieldLevelEncryption` is `false`, say so first and name Business Advanced (n
 <https://www.dann.se/pricing>); then set a key (core tier) and leave `DANN_ENCRYPT_MODE=DISABLED`. Unlicensed, `STRICT`
 refuses to start. Reading encrypted values, and migrating them back to plain text, never needs the licence.
 
-**Every deployment sets a key.** Without one, each service warns at start-up
-("No encryption key is configured…"). Give the same
+**Every deployment sets a key.** Without one, signing keys and secrets are stored unencrypted ("No encryption key is
+configured…" at start-up). Give the same
 key to every service (dann-access, dann-console, dann-gateway, dann-rules, dann-events, dann-worker):
 
 ```bash
 DANN_ENCRYPT_KEY=$(openssl rand -base64 32)
 ```
 
-Verify with `GET /actuator/encryptionkeys`. Existing values stay readable (trap 2); the migration encrypts them.
+Verify with `GET /actuator/encryptionkeys`. Existing plain values stay readable (trap 2); the migration encrypts them.
 
 ## Traps
 
 1. **Licence ≠ activation.** A licence never turns encryption on; `DANN_ENCRYPT_MODE` does.
-2. **Reads are decided per value.** Turning the mode off or losing the licence never breaks reads.
-3. **A key removed too early is data you cannot read.** Never remove a key
-   until everything written under it has been rewritten and a `--reset` re-scan is clean.
-4. **`DANN-90003`** (a value whose key is not configured; refused, never returned as clear text): during a promotion, a
-   lagging instance (it clears by itself); otherwise a key removed too early or tampering, a security alert. See
+2. **Encrypted and plain values sit side by side.** Each value stays readable while its key is configured. Turning
+   the mode off or losing the licence never breaks reads.
+3. **A key removed too early is data you cannot read.** Never remove a key until everything written under it has been
+   rewritten and a `--reset` re-scan is clean.
+4. **`DANN-90003`** (a stored value cannot be read with any configured key; it is refused): during a promotion, a
+   lagging instance (clears within ~30 s); otherwise a key removed too early or tampering, a security alert. See
    `dann-troubleshooting`.
-5. **A bad key file silently does nothing.** An absent or invalid file, or any bad
-   entry, keeps the last good set and logs a warning. Confirm every change with `GET /actuator/encryptionkeys`.
+5. **A bad key file silently does nothing.** A file that cannot be used changes nothing and logs a warning. Confirm every change with `GET /actuator/encryptionkeys`.
 6. **`migrate-field-encryption` rewrites every value under the shared key**: both tiers, event bodies and erasure
    requests. Core secrets are only re-keyed, never decrypted to plain, whatever the mode or licence.
 7. **A passed `activate_at` beats `primary: true`.** A file whose old key has a passed `activate_at` cannot be
@@ -69,7 +70,7 @@ Verify with `GET /actuator/encryptionkeys`. Existing values stay readable (trap 
 ## Turning encryption on
 
 1. Put a key (`openssl rand -base64 32`) in a mounted key file as `primary: true`; only the file rotates without a
-   restart. Mount the same file on every service and the worker.
+   restart. Mount the same file on every service and the worker, readable by uid `65532`, which the images run as.
 2. Confirm the licence: `fieldLevelEncryption: true`, `effective: true`.
 3. Choose the mode: `LENIENT` first (never fails to start, warns `DANN-90001`/`90002`), `STRICT` once required.
 4. New writes are encrypted; existing rows stay plain text until the migration runs.
@@ -101,10 +102,10 @@ Before running it:
 - Keep every old key in the worker's key set for the whole pass.
 - Confirm with the operator first: state the direction, what it rewrites and the backup precondition; get an explicit
   go-ahead.
-- Verify afterwards with `--reset` (a full re-scan): the line "Completed field-encryption migration" must show
-  `migrated` 0 and `failed` 0. A plain run exits 0 even with failures; read the line.
+- Verify afterwards with `--reset` (a full re-scan): the line `DANN-60005` "Field-encryption migration finished" must
+  show `migrated: 0, failed: 0`. A plain run exits 0 even with failures; read the line.
 
-**Key soak.** The daemon holds (logs "Holding…") for `PT24H` after a key activates through `activate_at`. A rotation
+**Key soak.** The daemon re-encrypts nothing for `PT24H` after a key activates through `activate_at`. A rotation
 can be rolled back only until the first row is rewritten onto the new key; after that, removing the new key destroys
 data. Do not lower the soak for a breach; use `--urgent`.
 
@@ -119,7 +120,7 @@ The goal is to reach the point where the compromised key can be removed.
 4. `dann-worker migrate-field-encryption --urgent --reset`: must report `migrated: 0, failed: 0`. A non-zero exit:
    stop, do not remove the key.
 5. Replace the core secrets: rotate every realm's signing keys, issue new client secrets, save every identity source's
-   secret again (a leaked key puts them at risk).
+   secret again.
 6. Only now remove the compromised key.
 
 ## Default action

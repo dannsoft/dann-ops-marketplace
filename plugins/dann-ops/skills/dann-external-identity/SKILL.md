@@ -5,12 +5,13 @@ description: 'Connect a directory, HR system or eID to a DANN realm as a connect
 
 # DANN external identity: connector identity sources
 
-Applies to DANN `2027.0.x`. A **connector identity source** is a base URL DANN calls over the Identity Connector
+Applies to DANN `2027.1.x`. A **connector identity source** is a base URL DANN calls over the Identity Connector
 contract, in front of a source you own: a directory, an HR system, a custom user store, or an eID that does not speak
 OpenID Connect. Implement the contract, or deploy `dann-ldap-authentication` (LDAP, Active Directory) or
 `dann-bankid-authentication` (Swedish BankID). A provider that **does** speak OpenID Connect (Entra ID, Google, Freja,
 BankID Norge, MitID) is an upstream OpenID Provider identity source, configured with no connector
-(`dann-realm-provisioning` skill). Confirm the access service's version, and stop if it is outside `2027.0.x`:
+(`dann-realm-provisioning` skill). Confirm the access service's version, and stop if it is outside `2027.1.x`; for a
+`2027.0.x` service use this plugin's release `2027.0.0`:
 
 ```bash
 curl -H "Authorization: Bearer $DANN_SECURITY_MONITORING_TOKEN" http://access:8080/actuator/info   # build.version
@@ -29,16 +30,16 @@ packaged connectors' full `DANN_LDAP_*` / `DANN_BANKID_*` settings, refusals and
 | An eID that speaks OpenID Connect | Basic, as an upstream identity source |
 | A connector attached to an upstream identity source | Business Advanced |
 
-Check `GET /actuator/license`: `basicAuthIdP` is the Identity Connector, `eidProvider` the eID add-on. The console saves
-a connector identity source under any licence; dann-access refuses to use it, so an unlicensed one looks like a sign-in
-that never works. The packaged connectors refuse to start without their licence. If it is missing, say so first and
+Check `GET /actuator/license`: `basicAuthIdP` is the Identity Connector, `eidProvider` the eID add-on. The console
+refuses (`403`) to add one the licence does not cover. One stored before a licence lapsed stays, and dann-access refuses
+to use it, so it looks like a sign-in that never works. The packaged connectors refuse to start without their licence. If it is missing, say so first and
 name the smallest tier or add-on (<https://www.dann.se/pricing>; never quote a price).
 
 ## Traps
 
 1. **Register the base URL only; DANN appends `/v1/…`.** The `base_url` is also the `aud` of every caller JWT, so the
    connector must expect exactly that string.
-2. **`/v1/declaration` is required.** Asked once per sign-in attempt, never cached; if it fails the identity source
+2. **`/v1/declaration` is required.** Asked once per sign-in attempt; if it fails the identity source
    shows unavailable. A connector with only `/v1/authenticate` never works.
 3. **A wrong password is `400`, never `401`.** Answer unknown user and wrong password alike with `400`. `401` means you
    refused DANN's caller JWT; DANN treats it, like `503`, a timeout or any other status, as **connector unavailable**.
@@ -56,8 +57,8 @@ name the smallest tier or add-on (<https://www.dann.se/pricing>; never quote a p
 - `POST /v1/declaration` `{ realm_id }` → `{ capabilities: ["SYNCHRONOUS_CHECK"|"CEREMONY"], launch_schemes, lapses_ms? }`.
 - `POST /v1/authenticate` `{ realm_id, username, password }` → `{ subject, username?, domain?, amr?,
   national_identity_number?, label? }`; `400` refused; `503` unavailable.
-- `POST /v1/userinfo` `{ realm_id, subject }` → OIDC claims (only `sub` required) and group names as `roles`; `404`
-  gone. Never asked of a ceremony-only connector.
+- `POST /v1/userinfo` `{ realm_id, subject, roles? }` → OIDC claims (only `sub` required), and group names as `roles`
+  when asked with `roles: true` (DANN Rules); `404` gone. Never asked of a ceremony-only connector.
 - `POST /v1/roles` `{ realm_id }` → `{ roles }`: optional picker list for the console; `404` when not offered.
 - `POST /v1/ceremony/start` · `/poll` · `/cancel`: start-and-poll eID ceremony; the browser stays on DANN's page.
 
